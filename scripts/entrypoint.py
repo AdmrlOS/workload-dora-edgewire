@@ -17,7 +17,7 @@ finally:
 os.umask(0o027)
 # The device mounts /run and /tmp as tmpfs. Prepare the dataflow after launch.
 runtime = Path(tempfile.mkdtemp(prefix="dora-arm-", dir="/tmp"))
-shutil.copyfile(app / "dataflow.yml", runtime / "dataflow.yml")
+shutil.copy(app / "dataflow.yml", runtime / "dataflow.yml")
 (runtime / "dora_arm").symlink_to(app / "dora_arm", target_is_directory=True)
 if os.getuid() == 0:
     os.chown(runtime, 10001, 10001)
