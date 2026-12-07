@@ -19,7 +19,7 @@ jobs:
         run: docker build --platform linux/arm64 --build-arg "IMAGE_REVISION=$GITHUB_SHA" -t "$IMAGE" .
       - name: Verify pick-and-place and replay on the Dora graph
         run: |
-          docker run -d --name dora-arm-check "$IMAGE"
+          docker run -d --name dora-arm-check --workdir / --tmpfs /run --tmpfs /tmp "$IMAGE"
           for attempt in {1..30}; do
             state=$(docker inspect --format '{{.State.Health.Status}}' dora-arm-check)
             if [[ "$state" == healthy ]]; then
@@ -28,8 +28,8 @@ jobs:
             sleep 2
           done
           test "$state" = healthy
-          docker exec dora-arm-check python tests/exercise_pick_place.py
-          docker exec dora-arm-check python tests/exercise_record_replay.py
+          docker exec -w /opt/demo dora-arm-check python tests/exercise_pick_place.py
+          docker exec -w /opt/demo dora-arm-check python tests/exercise_record_replay.py
       - name: Show workload logs
         if: failure()
         run: docker logs dora-arm-check || true

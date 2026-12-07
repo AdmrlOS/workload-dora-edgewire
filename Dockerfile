@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 dora \
     && useradd --no-create-home --uid 10001 --gid 10001 dora \
-    && install -d -m 0750 -o 10001 -g 10001 /data/dora-arm /run/dora-arm \
+    && install -d -m 0750 -o 10001 -g 10001 /data/dora-arm \
     && python3 -m venv /opt/venv
 WORKDIR /opt/demo
 ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/opt/demo PYTHONUNBUFFERED=1 \
@@ -35,7 +35,6 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY --from=dora-cli /out/dora /usr/local/bin/dora
 COPY dataflow.yml .
 COPY dora_arm/ dora_arm/
-RUN cp dataflow.yml /run/dora-arm/ && ln -s /opt/demo/dora_arm /run/dora-arm/dora_arm
 COPY scripts/entrypoint.py scripts/entrypoint.py
 COPY www/ www/
 COPY foxglove/ foxglove/
