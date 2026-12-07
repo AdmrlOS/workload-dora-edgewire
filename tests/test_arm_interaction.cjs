@@ -1,0 +1,65 @@
+/* Exercise picking and pointer commands against the actual renderer without a browser. */
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const handlers={},commands=[];let buffers=0;
+const gl=new Proxy({getShaderParameter:()=>true,getProgramParameter:()=>true,createBuffer:()=>({id:++buffers})}, {get:(o,k)=>o[k]||(()=>({}))});
+const canvas={width:800,height:600,getContext:()=>gl,getBoundingClientRect:()=>({left:0,top:0,width:800,height:600}),addEventListener:(name,fn)=>handlers[name]=fn,setPointerCapture(){}};
+const context=vm.createContext({window:{addEventListener(){}},devicePixelRatio:1,Float32Array,Math,Number,Array,Error});
+vm.runInContext(fs.readFileSync(__dirname+'/../www/arm-gl.js','utf8'),context);
+const view=new context.window.ArmView(canvas),q=[0,.45,.75,-.4,0,.04];
+const ball={p:[.58,-.16,.024],r:.024,held:false,placed:false};
+view.setState(q,{base_height:.22,links:[.44,.36,.16]},ball);
+view.driveMode=false;
+view.onEdit=edit=>{commands.push(edit);return true;};
+const tool=view.points.at(-1),screen=view.project(tool);
+assert.equal(view.pick(...screen).kind,'tool');
+const plane=view.pointOnViewPlane(...screen,tool);
+assert(Math.hypot(...plane.map((v,i)=>v-tool[i]))<1e-10,'Unprojection returns the selected tool');
+const event=(x,y)=>({clientX:x,clientY:y,pointerId:1,button:0,preventDefault(){}});
+handlers.pointerdown(event(...screen));handlers.pointermove(event(screen[0]+25,screen[1]-15));handlers.pointerup();
+assert.equal(commands[0].phase,'start');assert.equal(commands[1].kind,'tool');assert.equal(commands[2].phase,'end');
+assert(Math.hypot(...commands[1].point.map((v,i)=>v-tool[i]))>.01,'Dragging emits a new device tool target');
+assert.deepEqual(Array.from(view.q),q,'Dragging cannot advance the rendered arm');
+assert.equal(view.ball,ball,'Dragging cannot simulate or move the ball');
+const middle=view.points[0].map((v,i)=>(v+view.points[1][i])/2),jointScreen=view.project(middle);
+assert.equal(view.pick(...jointScreen).kind,'joint');
+commands.length=0;handlers.pointerdown(event(...jointScreen));handlers.pointermove(event(jointScreen[0],jointScreen[1]-20));handlers.pointercancel();
+assert.equal(commands[1].kind,'joint');assert.equal(commands[2].phase,'end');
+assert.deepEqual(Array.from(view.q),q);
+view.driveMode=true;
+function dragAt(scale){
+ view.sensitivity=scale;commands.length=0;
+ handlers.pointerdown(event(400,300));handlers.pointermove(event(425,285));handlers.pointerup();
+ return commands[1].point.map((v,i)=>v-tool[i]);
+}
+// A rejected gesture is cancelled once, including capture loss, and the next
+// pointerdown starts a fresh drag instead of reusing stale state.
+commands.length=0;handlers.pointerdown(event(400,300));view.cancelInteraction();view.cancelInteraction();handlers.lostpointercapture();
+assert.equal(commands.filter(e=>e.phase==='end').length,1,'Cancellation is idempotent');
+handlers.pointermove(event(430,320));assert.equal(commands.length,2,'An abandoned pointer cannot keep sending targets');
+handlers.pointerdown(event(400,300));handlers.pointermove(event(430,320));handlers.pointerup();
+assert.equal(commands.at(-2).phase,'move');assert.equal(commands.at(-1).phase,'end','The arm can be grabbed again');
+view.onEdit=()=>false;const priorYaw=view.yaw;handlers.pointerdown(event(400,300));handlers.pointermove(event(450,330));handlers.pointerup();
+assert.equal(view.yaw,priorYaw,'A rejected grab must not silently switch to camera orbit');
+view.onEdit=edit=>{commands.push(edit);return true;};
+commands.length=0;
+handlers.pointerdown(event(300,200));
+handlers.pointermove({...event(350,260),pointerId:2});
+assert.equal(commands.length,1,'A second pointer cannot steer an existing drag');
+handlers.pointerup(event(365,200));
+assert.deepEqual(commands.map(e=>e.phase),['start','move','end'],'A coalesced swipe uses its final pointer position');
+assert.equal(commands.at(-1).cancelled,false);
+handlers.pointerdown(event(300,200));handlers.lostpointercapture(event(300,200));
+assert.equal(commands.at(-1).cancelled,true,'Capture loss cancels any queued drop target');
+const slow=dragAt(.5),fast=dragAt(3);
+assert(Math.abs(Math.hypot(...fast)/Math.hypot(...slow)-6)<1e-10,'Sensitivity scales mouse steering');
+assert.deepEqual(Array.from(view.q),q,'Faster steering still waits for device feedback');
+const scene={drop_zone:[.55,.38,0],pickup_area:{inner_radius:.625,outer_radius:.70,min_yaw:-1.1,max_yaw:1.1}};
+view.setState(q,view.geometry,ball,scene);const geometryBuffers=buffers;
+view.setState(q,view.geometry,ball,JSON.parse(JSON.stringify(scene)));
+assert.equal(buffers,geometryBuffers,'Repeated feedback reuses the pickup-area GPU buffers');
+assert.equal(view.scene.drop_zone[0],.55,'The device supplies the rendered drop-zone location');
+assert(view.pickupSurface&&view.pickupEdge,'The reachable pickup area is visible');
+const pov=new context.window.ArmView(canvas,{pov:true});pov.setState(q,{base_height:.22,links:[.44,.36,.16]},ball);
+assert(Math.hypot(...pov.camera.eye.map((v,i)=>v-tool[i]))<.1,'POV follows the returned gripper frame');
+assert.equal(pov.ball,ball);
+console.log('Arm interaction checks passed: tool and segment picking, drag targets, cancellation and feedback-only rendering.');

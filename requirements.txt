@@ -1,0 +1,5 @@
+aiohttp==3.13.3
+dora-rs==1.2.0
+numpy==2.4.3
+pyarrow==23.0.1
+PyYAML==6.0.3

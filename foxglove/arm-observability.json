@@ -1,0 +1,172 @@
+{
+  "configById": {
+    "3D!arm": {
+      "title": "Dora arm and ball",
+      "followMode": "follow-none",
+      "followTf": "base_link",
+      "cameraState": {
+        "perspective": true,
+        "distance": 2.2,
+        "phi": 65,
+        "thetaOffset": 135,
+        "targetOffset": [
+          0.35,
+          0,
+          0.35
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.02,
+        "far": 20
+      },
+      "scene": {
+        "enableStats": false,
+        "transforms": {
+          "visible": false,
+          "showLabel": false,
+          "enablePreloading": true,
+          "axisScale": 0.04,
+          "labelSize": 0.025,
+          "lineWidth": 1
+        },
+        "labelScaleFactor": 0.5
+      },
+      "transforms": {},
+      "topics": {
+        "/arm/scene": {
+          "visible": true
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Ground",
+          "instanceId": "be74cbd8-7b02-4b97-acee-b005f413f6a8",
+          "layerId": "foxglove.Grid",
+          "size": 2,
+          "divisions": 20,
+          "lineWidth": 1,
+          "color": "#414b61",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "RawMessages!feedback": {
+      "topicPath": "/arm/feedback",
+      "title": "Driver feedback"
+    },
+    "Plot!joints": {
+      "title": "Measured joints \u00b7 rad",
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[0]",
+          "label": "Base measured",
+          "color": "#177d67",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[1]",
+          "label": "Shoulder measured",
+          "color": "#367bc1",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[2]",
+          "label": "Elbow measured",
+          "color": "#788d37",
+          "enabled": true
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 200,
+      "followingViewWidth": 30
+    },
+    "Plot!latency": {
+      "title": "Browser \u2194 driver round trip \u00b7 ms",
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/arm/teleop_metrics.command_feedback_rtt_ms",
+          "label": "Application round trip",
+          "color": "#e85836",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/arm/teleop_metrics.p95_rtt_ms",
+          "label": "Browser p95 / 30 s",
+          "color": "#8258ab",
+          "enabled": true
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 200,
+      "followingViewWidth": 30
+    },
+    "RawMessages!health": {
+      "topicPath": "/diagnostics",
+      "title": "Dora runtime health"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "column",
+    "splitPercentage": 70,
+    "first": {
+      "direction": "row",
+      "splitPercentage": 55,
+      "first": "3D!arm",
+      "second": {
+        "direction": "column",
+        "splitPercentage": 55,
+        "first": "Plot!joints",
+        "second": "Plot!latency"
+      }
+    },
+    "second": {
+      "direction": "row",
+      "splitPercentage": 50,
+      "first": "RawMessages!feedback",
+      "second": "RawMessages!health"
+    }
+  }
+}

@@ -1,0 +1,44 @@
+name: Build and publish the ARM64 image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/admrlos/workload-dora-edgewire:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build the workload
+        run: docker build --platform linux/arm64 --build-arg "IMAGE_REVISION=$GITHUB_SHA" -t "$IMAGE" .
+      - name: Verify pick-and-place and replay on the Dora graph
+        run: |
+          docker run -d --name dora-arm-check "$IMAGE"
+          for attempt in {1..30}; do
+            state=$(docker inspect --format '{{.State.Health.Status}}' dora-arm-check)
+            if [[ "$state" == healthy ]]; then
+              break
+            fi
+            sleep 2
+          done
+          test "$state" = healthy
+          docker exec dora-arm-check python tests/exercise_pick_place.py
+          docker exec dora-arm-check python tests/exercise_record_replay.py
+      - name: Show workload logs
+        if: failure()
+        run: docker logs dora-arm-check || true
+      - name: Publish the verified image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          printf 'Published image: `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$digest"

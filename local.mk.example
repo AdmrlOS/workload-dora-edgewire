@@ -1,0 +1,8 @@
+# make run defaults to the Dora demo on the staging Orin Nano.
+# Copy to local.mk only if you need an override. Keep credentials out of this file.
+
+# EDGEWIRE = ../edgewire
+# ORG = your-organisation-id
+# DEVICE = your-device-id
+# ADMRL_API = https://api.admrl.co
+# FOXGLOVE_LAYOUT_ID = lay_your_saved_layout_id

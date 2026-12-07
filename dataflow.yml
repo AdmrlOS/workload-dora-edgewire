@@ -1,0 +1,33 @@
+# The daemon drives the control loop every 5 ms. Queues keep the latest
+# measurement and servo target when a node falls behind.
+nodes:
+  - id: edgewire_bridge
+    path: dora_arm/bridge.py
+    inputs:
+      measurement:
+        source: simulator/measurement
+        queue_size: 1
+    outputs:
+      - command
+
+  - id: controller
+    path: dora_arm/controller_node.py
+    inputs:
+      tick:
+        source: dora/timer/millis/5
+        queue_size: 1
+      command: edgewire_bridge/command
+      measurement:
+        source: simulator/measurement
+        queue_size: 1
+    outputs:
+      - servo
+
+  - id: simulator
+    path: dora_arm/simulator_node.py
+    inputs:
+      servo:
+        source: controller/servo
+        queue_size: 1
+    outputs:
+      - measurement

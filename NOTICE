@@ -1,0 +1,10 @@
+Dora × EdgeWire arm teleoperation workload for Admiral
+Copyright 2026 Admiral Operations Pty Ltd
+
+The dashboard, EdgeWire client, operator protocol, joint geometry and simulated
+scene are adapted from Admiral's ROS 2, Copper and Cerulion arm demos under Apache-2.0.
+Dora is distributed under Apache-2.0. See licenses/Dora-Apache-2.0.txt.
+The dashboard displays the upstream Dora wordmark from
+https://github.com/dora-rs/dora/blob/v1.2.0/docs/src/logo.svg.
+Admiral brand assets identify EdgeWire. Archivo and IBM Plex Mono retain their
+SIL Open Font Licenses in licenses/. Product names belong to their owners.
