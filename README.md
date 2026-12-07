@@ -2,21 +2,42 @@
 
 Drive a simulated six-axis arm on an Admiral device. Drag the gripper in either view or select **Run pick-and-place** to move the orange ball onto the blue pad. The dashboard shows measurements from the simulator running in a Dora dataflow. Foxglove can watch the same motion live or replay a saved take.
 
-## Run the staging demo
-
-Install Go, Python 3, Chrome or another Chromium browser with WebTransport support, and Foxglove Desktop. Keep the EdgeWire SDK checkout with its vendored dependencies at `../edgewire`. For Admiral staging, put the public issuer trust file at `~/.config/admrl-staging/edgewire-trust.json`.
+## Try it locally
 
 ```sh
-make run
+docker buildx build --platform linux/arm64 --load -t dora-arm:local .
+docker run --rm --name dora-arm-local \
+  -v dora-arm-data:/data \
+  -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081/udp \
+  -p 127.0.0.1:18765:8765 dora-arm:local
 ```
 
-Keep the terminal open. The launcher targets the staging Orin Nano and opens the dashboard and Foxglove. If the Admiral CLI session has expired, choose **Sign in with Admiral** in the dashboard. See [local.mk.example](local.mk.example) to target another device, point at another SDK checkout, or open a saved Foxglove layout.
+Open the [local dashboard](http://127.0.0.1:18080/). This preview uses a direct WebSocket and requires only the running container and a browser.
 
 1. Select **Run pick-and-place** and watch for **Ball delivered to the blue pad**. For manual control, drag in either view or use the keys shown below the gripper view.
 2. To save a take, select **Record**, drive the arm, and select **Stop**.
 3. Select **Replay** to loop the measured motion, then **Stop** to return to live controls. In Foxglove, import the [arm layout](foxglove/arm-observability.json) to view `/arm/scene` and `/joint_states`.
 
 The latest completed take is kept in `/data/dora-arm/take.jsonl`. A take ends at 60 seconds or 12,000 samples. The workload runs playback even after the initiating tab closes.
+
+## Connect to an Admiral device
+
+Once you have deployed the image, sign in with the Admiral CLI and forward the arm and Foxglove services in two terminals. Set `DEVICE` to your device name or ID.
+
+```sh
+admrl edgewire forward "$DEVICE" arm 127.0.0.1:18080
+admrl edgewire forward "$DEVICE" foxglove 127.0.0.1:18765
+```
+
+Open [the dashboard](http://127.0.0.1:18080/) and connect Foxglove Desktop to `ws://127.0.0.1:18765`. With these forwards the dashboard uses its WebSocket preview mode.
+
+For WebTransport control over native EdgeWire datagrams, use the included [operator client](edgewire-client/README.md). It requires an EdgeWire SDK checkout from Admiral with its vendored dependencies, Go, Python 3, and a Chromium browser.
+
+```sh
+make run ADMRL_API=https://api.admrl.co ORG="$ADMRL_ORG" DEVICE="$DEVICE"
+```
+
+Keep the terminal open. The launcher opens the dashboard and Foxglove Desktop. See [local.mk.example](local.mk.example) for SDK paths and saved Foxglove layouts.
 
 ## How it works
 
@@ -30,17 +51,9 @@ The latest completed take is kept in `/data/dora-arm/take.jsonl`. A take ends at
 
 The graph carries Arrow messages. The driver checks servo deadlines independently of the browser, and commands expire if the connection stalls. Record and replay use the driver's observations. The local Go client routes browser WebTransport traffic over the native EdgeWire datagram service.
 
-## Build and test locally
+## Verify a local build
 
-```sh
-docker buildx build --platform linux/arm64 --load -t dora-arm:local .
-docker run --rm --name dora-arm-local \
-  -v dora-arm-data:/data \
-  -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081/udp \
-  -p 127.0.0.1:18765:8765 dora-arm:local
-```
-
-Open the [local dashboard](http://127.0.0.1:18080/). This preview uses a direct WebSocket and works without Admiral sign-in. The Docker build runs the Python unit tests. To verify the live graph through the same API used by the viewer:
+The Docker build runs the Python unit tests. To verify the live graph through the same API used by the viewer:
 
 ```sh
 docker exec dora-arm-local python tests/exercise_pick_place.py

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build in a fresh directory using a local public EdgeWire SDK checkout.
+"""Build in a fresh directory using a local EdgeWire SDK checkout.
 
 The SDK pins an Admiral QUIC fork. Copy its exact vendored source into the
 isolated build; the separate quic-go checkout may be a different release.
