@@ -119,7 +119,7 @@ class Takes:
             source_tick=frame["feedback"]["tick"],
             recording=dict(
                 mode=mode, samples=samples, duration_ms=round(duration * 1000),
-                loop_number=loop, position_ms=round(position * 1000), error=self.error,
+                loop=loop, position_ms=round(position * 1000), error=self.error,
                 request_id=self.request_id,
             ),
         )

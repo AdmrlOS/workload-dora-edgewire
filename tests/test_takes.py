@@ -28,7 +28,7 @@ class TakesTests(unittest.TestCase):
             second = reopened.observe(measurement(5, 3.011))
             loop = reopened.observe(measurement(6, 3.016))
             self.assertEqual([first["source_tick"], second["source_tick"], loop["source_tick"]], [1, 2, 1])
-            self.assertEqual(loop["recording"]["loop_number"], 2)
+            self.assertEqual(loop["recording"]["loop"], 2)
             self.assertEqual(loop["feedback"]["tick"], 3)
             self.assertEqual(loop["feedback"]["session_id"], "")
             self.assertEqual(loop["feedback"]["applied_sequence"], 0)
