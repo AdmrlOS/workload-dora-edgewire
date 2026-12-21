@@ -49,26 +49,23 @@ RUN if [ "$TARGETARCH" = arm64 ]; then \
         -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 \
         -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON; \
       cmake --build build --target llama-server ggml-cpu ggml-cuda -j"$(nproc)"; \
-      mkdir -p /out/lib/llama /out/bin; \
+      mkdir -p /out/lib/llama; \
       cp -a build/bin/llama-server build/bin/lib*.so* /out/lib/llama/; \
       find /out/lib/llama -maxdepth 1 -type f -exec strip --strip-unneeded {} +; \
-      ln -s /usr/local/lib/llama/llama-server /out/bin/llama-server; \
       /out/lib/llama/llama-server --version; \
     else \
       cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
         -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_OPENSSL=OFF \
         -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON; \
       cmake --build build --target llama-server -j"$(nproc)"; \
-      mkdir -p /out/lib/llama /out/bin; \
+      mkdir -p /out/lib/llama; \
       install -Dm755 build/bin/llama-server /out/lib/llama/llama-server; \
       strip /out/lib/llama/llama-server; \
-      ln -s /usr/local/lib/llama/llama-server /out/bin/llama-server; \
       /out/lib/llama/llama-server --version; \
     fi
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS language-runtime
 COPY --from=llama-build /out/lib/llama/ /usr/local/lib/llama/
-COPY --from=llama-build /out/bin/llama-server /usr/local/bin/llama-server
 COPY --from=language-weights --chmod=0444 /planner.gguf /opt/llm/qwen3-1.7b-q4_k_m.gguf
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS dora-cli
@@ -101,9 +98,8 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY --from=dora-cli /out/dora /usr/local/bin/dora
 COPY --from=language-runtime /usr/local/lib/llama/ /usr/local/lib/llama/
-COPY --from=language-runtime /usr/local/bin/llama-server /usr/local/bin/llama-server
 COPY --from=language-runtime /opt/llm/ /opt/llm/
-RUN llama-server --version
+RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server && llama-server --version
 COPY dataflow.yml .
 COPY dora_arm/ dora_arm/
 COPY scripts/entrypoint.py scripts/policy_demo.py scripts/
