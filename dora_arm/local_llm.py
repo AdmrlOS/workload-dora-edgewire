@@ -12,6 +12,15 @@ import aiohttp
 MODEL = 'Qwen3 1.7B · Q4_K_M'
 CONTEXT = 2048
 MAX_OUTPUT = 24
+CU13_LIB = Path('/data/dora-arm/smolvla/gpu/lib/python3.13/site-packages/nvidia/cu13/lib')
+NVIDIA_LIB = Path('/run/admiral/nvidia/lib')
+GPU_RUNTIME_ENV_KEYS = (
+    'LD_PRELOAD',
+    'ADMRL_GPURT_SOCKET',
+    'ADMRL_GPURT_SHM',
+    'ADMRL_CUDA_SHIM',
+    'ADMRL_TF32',
+)
 COLORS = ('red', 'blue', 'green', 'yellow')
 SIMPLE = ('empty', 'observe', 'restore', 'undo', 'resume', 'reverse', 'sort',
           'rainbow', 'surprise', 'repeat', 'decline')
@@ -122,6 +131,50 @@ def completion_stats(timings, elapsed_ms):
     )
 
 
+def gpu_available():
+    """Return True when the container can open Tegra CUDA and cuBLAS 13 libs."""
+    if os.getenv('GEM_LLM_GPU', '1').strip().lower() in ('0', 'false', 'off'):
+        return False
+    return (
+        os.access('/dev/nvmap', os.R_OK | os.W_OK)
+        and (NVIDIA_LIB / 'libcuda.so.1').is_file()
+        and (CU13_LIB / 'libcublas.so.13').is_file()
+    )
+
+
+def server_command(server, weights, sock, use_gpu):
+    args = [str(server), '-m', str(weights), '--host', sock,
+            '-ngl', '99' if use_gpu else '0']
+    if use_gpu:
+        args.extend(['-fa', 'on'])
+    args.extend([
+        '-t', '3', '-tb', '3', '--poll', '0', '--poll-batch', '0', '-np', '1',
+        '-c', str(CONTEXT),
+        '-b', '512' if use_gpu else '256',
+        '-ub', '256' if use_gpu else '128',
+        '--cache-ram', '0', '--no-webui', '--no-slots', '--verbosity', '1',
+    ])
+    return args
+
+
+def server_env(home, use_gpu, base_env=None):
+    """Build a minimal subprocess env without leaking tokens or secrets."""
+    source = os.environ if base_env is None else base_env
+    env = {'HOME': home, 'PATH': '/usr/local/bin:/usr/bin:/bin', 'HF_HUB_OFFLINE': '1'}
+    if use_gpu:
+        ld_parts = [str(CU13_LIB), str(NVIDIA_LIB)]
+        existing_ld = source.get('LD_LIBRARY_PATH', '')
+        for part in existing_ld.split(':'):
+            if part and part not in ld_parts:
+                ld_parts.append(part)
+        env['LD_LIBRARY_PATH'] = ':'.join(ld_parts)
+        for key in GPU_RUNTIME_ENV_KEYS:
+            val = source.get(key)
+            if val:
+                env[key] = val
+    return env
+
+
 class LocalModel:
     def __init__(self, state):
         self.state = state
@@ -148,16 +201,14 @@ class LocalModel:
             await asyncio.sleep(5)
 
     async def serve(self):
+        use_gpu = gpu_available()
         with tempfile.TemporaryDirectory(prefix='gem-llm-', dir='/tmp') as home:
             sock = home+'/planner.sock'
-            args = [str(self.server), '-m', str(self.weights), '--host', sock, '-ngl', '0',
-                    '-t', '3', '-tb', '3', '--poll', '0', '--poll-batch', '0', '-np', '1',
-                    '-c', str(CONTEXT), '-b', '256', '-ub', '128', '--cache-ram', '0',
-                    '--no-webui', '--no-slots', '--verbosity', '1']
+            args = server_command(self.server, self.weights, sock, use_gpu)
             # Start as the unprivileged Dora user, with a private Unix socket
             # and no inherited tokens. There is no externally exposed LLM port.
             proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL,
-                env={'HOME': home, 'PATH': '/usr/local/bin:/usr/bin:/bin', 'HF_HUB_OFFLINE':'1'})
+                env=server_env(home, use_gpu))
             try:
                 async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=sock),
                                                   timeout=aiohttp.ClientTimeout(total=44)) as client:
@@ -180,7 +231,7 @@ class LocalModel:
                         response.raise_for_status()
                         await response.read()
                     self.client = client
-                    self.state.update(available=True, runtime='local CPU')
+                    self.state.update(available=True, runtime='local GPU' if use_gpu else 'local CPU')
                     await proc.wait()
             finally:
                 if proc.returncode is None:

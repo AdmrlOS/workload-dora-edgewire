@@ -89,7 +89,8 @@ class Skill:
         async def sample():
             while True:
                 self.state.update(await asyncio.to_thread(read_stats))
-                await asyncio.sleep(.25 if self.state['busy'] else 1.)
+                active = self.state['busy'] or self.assistant.state.get('planning')
+                await asyncio.sleep(.25 if active else 1.)
         tasks = [asyncio.create_task(self.assistant.model.supervise())]
         if self.socket or sys.platform == 'linux':
             tasks.append(asyncio.create_task(sample()))

@@ -24,18 +24,23 @@ if os.getuid() == 0:
     os.chown(runtime, 10001, 10001)
 os.chdir(runtime)
 os.environ["HOME"] = str(runtime)
-# Only the policy worker needs the GPU group. An unprovisioned image
+# Grant the GPU device group when Tegra GPU nodes are present so both the
+# policy worker and the local LLM server can use CUDA. An unprovisioned image
 # continues to offer the simulator, teleoperation and recording.
+gpu_group = None
+if os.getuid() == 0 and Path('/dev/nvmap').exists():
+    gpu_group = str(os.stat('/dev/nvmap').st_gid)
 python = records / 'smolvla/gpu/bin/python'
-if os.getuid() == 0 and python.is_file() and Path('/dev/nvmap').exists():
+if gpu_group is not None and python.is_file():
     endpoint = str(runtime / 'policy.sock')
     subprocess.Popen(['/usr/bin/setpriv', '--reuid=10001', '--regid=10001',
-                      '--groups', str(os.stat('/dev/nvmap').st_gid), '--no-new-privs',
+                      '--groups', gpu_group, '--no-new-privs',
                       str(python), '-I', str(app/'scripts/gem_worker.py'), endpoint],
                      env={**os.environ, 'OPENBLAS_NUM_THREADS':'1', 'OMP_NUM_THREADS':'2'})
     os.environ['GEM_SOCKET'] = endpoint
 command = ["/usr/local/bin/dora", "run", "dataflow.yml"]
 if os.getuid() == 0:
+    group_args = ["--groups", gpu_group] if gpu_group is not None else ["--clear-groups"]
     command = ["/usr/bin/setpriv", "--reuid=10001", "--regid=10001",
-               "--clear-groups", "--no-new-privs", *command]
+               *group_args, "--no-new-privs", *command]
 os.execv(command[0], command)

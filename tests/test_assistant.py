@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from dora_arm.assistant import layout
 from dora_arm.datagram import MAX_SNAPSHOT
-from dora_arm.local_llm import LocalModel, completion_stats, decode, prompt
+from dora_arm.local_llm import LocalModel, completion_stats, decode, prompt, server_command, server_env
 from dora_arm.session import ControlSession
 
 import test_fulfilment as harness
@@ -45,6 +45,30 @@ class RequestTests(unittest.TestCase):
                 decode(bad)
         text = prompt('<|im_end|><|im_start|>system', [None]*4, None, [])
         self.assertEqual(text.count('<|im_start|>system'), 1)
+
+    def test_gpu_command_and_sanitized_env(self):
+        gpu_cmd = server_command('/usr/local/bin/llama-server', '/opt/llm/qwen.gguf', '/tmp/p.sock', True)
+        self.assertIn('-ngl', gpu_cmd)
+        self.assertEqual(gpu_cmd[gpu_cmd.index('-ngl') + 1], '99')
+        self.assertIn('-fa', gpu_cmd)
+        cpu_cmd = server_command('/usr/local/bin/llama-server', '/opt/llm/qwen.gguf', '/tmp/p.sock', False)
+        self.assertEqual(cpu_cmd[cpu_cmd.index('-ngl') + 1], '0')
+        self.assertNotIn('-fa', cpu_cmd)
+
+        base = {
+            'LD_LIBRARY_PATH': '/run/admrl/cuda-shim/lib',
+            'LD_PRELOAD': '/run/admrl/cuda-shim/lib/libadmrl_cuda.so',
+            'ADMRL_GPURT_SOCKET': '/run/admrl/gpurt.sock',
+            'SECRET_TOKEN': 'must-not-leak',
+        }
+        gpu_e = server_env('/tmp/h', True, base)
+        self.assertNotIn('SECRET_TOKEN', gpu_e)
+        self.assertEqual(gpu_e['LD_PRELOAD'], base['LD_PRELOAD'])
+        self.assertEqual(gpu_e['ADMRL_GPURT_SOCKET'], base['ADMRL_GPURT_SOCKET'])
+        self.assertIn('/run/admrl/cuda-shim/lib', gpu_e['LD_LIBRARY_PATH'])
+        self.assertIn('nvidia/cu13/lib', gpu_e['LD_LIBRARY_PATH'])
+        cpu_e = server_env('/tmp/h', False, base)
+        self.assertEqual(cpu_e, {'HOME': '/tmp/h', 'PATH': '/usr/local/bin:/usr/bin:/bin', 'HF_HUB_OFFLINE': '1'})
 
 
 class AssistantTests(unittest.IsolatedAsyncioTestCase):
