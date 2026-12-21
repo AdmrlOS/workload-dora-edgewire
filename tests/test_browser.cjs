@@ -29,7 +29,7 @@ class DatagramTransport {
  close(){this.readyState=3;this.onclose();}
 }
 const context=vm.createContext({console,Map,Math,Number,JSON,WebSocket,performance:{now:()=>now},
- DatagramTransport,
+ DatagramTransport,CameraFeed:class{virtual=true;setOnline(){}},
  location:{host:'127.0.0.1:18080',protocol:'http:'},devicePixelRatio:1,
  localStorage:{getItem:key=>preferences.get(key),setItem:(key,value)=>preferences.set(key,value)},
  document:{getElementById:element,createElement:()=>new Element(),addEventListener(){}},
@@ -37,6 +37,8 @@ const context=vm.createContext({console,Map,Math,Number,JSON,WebSocket,performan
  requestAnimationFrame:f=>raf.push(f),setTimeout:(fn,ms)=>{timeouts.set(++timerID,{fn,ms});return timerID;},
  clearTimeout:id=>timeouts.delete(id),setInterval:(fn,ms)=>timers.push({fn,ms}),
  fetch:async()=>({json:async()=>({mode:'edgewire',authenticated:true,forward_running:true,transport_rtt_ms:4,transport_rtt_age_ms:100,path:'direct',device_fingerprint:'public'})})});
+vm.runInContext(fs.readFileSync(__dirname+'/../www/arm-gl.js','utf8'),context);
+context.ArmView.gemPose=context.window.ArmView.gemPose;
 vm.runInContext(fs.readFileSync(__dirname+'/../www/recording.js','utf8'),context);
 vm.runInContext(fs.readFileSync(__dirname+'/../www/app.js','utf8'),context);
 (async()=>{
@@ -131,14 +133,14 @@ const vectors=JSON.parse(require('node:child_process').execFileSync('python3',['
 import sys,json
 sys.path.insert(0,sys.argv[1])
 from dora_arm.model import HOME,GEOMETRY,JOINTS,inverse_kinematics
-points=[[.655,.399,.186]]+[[r,y,z] for r in [.55,.625,.66,.7,.77,.85] for y in [-.4,-.12,0,.38] for z in [.026,.18,.24,.32]]
+points=[[.655,.399,.186]]+[[r,y,z] for r in [.1,.125,.15,.2,.24,.25,.3] for y in [-.1,.025,.10,.215] for z in [.023,.024,.026,.11,.145,.25]]
 def allowed(p):
  try: inverse_kinematics(p,HOME,3.0); return True
  except ValueError: return False
 print(json.dumps(dict(home=HOME,geometry=GEOMETRY,joints=JOINTS,points=[dict(point=p,valid=allowed(p)) for p in points])))
 `,__dirname+'/..'],{encoding:'utf8'}));
 context.vectors=vectors;
-vm.runInContext('current.arm.geometry=vectors.geometry;current.arm.joints=vectors.joints;lastPositions=vectors.home.slice();targets=vectors.home.slice();toolPitch=3.0;cartTarget=[.66,-.12,.18];latestFeedback={...latestFeedback,tool:cartTarget.slice()};',context);
+vm.runInContext('current.arm.geometry=vectors.geometry;current.arm.joints=vectors.joints;current.arm.home=vectors.home;current.observations["arm/feedback"].positions=vectors.home;jointInputs=[];configure(current);lastPositions=vectors.home.slice();toolPitch=3.0;cartTarget=[.15,.025,.11];latestFeedback={...latestFeedback,tool:cartTarget.slice()};',context);
 for(const item of vectors.points){context.checkPoint=item.point;assert.equal(vm.runInContext('reachableTool(checkPoint)',context),item.valid,'Input matches Dora IK for '+item.point);}
 context.boundaryTarget=[.655,.399,.186];
 assert(!vm.runInContext('reachableTool(boundaryTarget)',context),'The recording reaches a wrist limit');
@@ -146,8 +148,8 @@ vm.runInContext('cartTarget=constrainSteering(boundaryTarget)',context);
 assert(vm.runInContext('reachableTool(cartTarget)',context),'Drag ends at an accepted tool target');
 assert.match(element('command-message').textContent,/Reach limit/);
 context.boundaryPoint=JSON.parse(vm.runInContext('JSON.stringify(cartTarget)',context));
-vm.runInContext('cartTarget=constrainSteering([.66,-.12,.18])',context);
-assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(cartTarget)',context)),[.66,-.12,.18],'Steering can move back inward without restarting the gesture');
+vm.runInContext('cartTarget=constrainSteering([.15,.025,.11])',context);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(cartTarget)',context)),[.15,.025,.11],'Steering can move back inward without restarting the gesture');
 // Holding a key at a workspace edge must not repeatedly cancel the gesture.
 vm.runInContext("owned=true;held=false;driveKeys.clear();lastAt=performance.now();",context);
 windowEvents.keydown[0](keyEvent('KeyD'));
@@ -161,30 +163,30 @@ windowEvents.keyup[0](keyEvent('KeyD'));windowEvents.keydown[0](keyEvent('KeyA')
 now+=20;vm.runInContext('lastAt=performance.now()',context);timers.filter(v=>v.ms===20).forEach(v=>v.fn());
 assert(vm.runInContext('cartTarget[0]',context)<outerX,'Reversing the key immediately moves inward');
 windowEvents.keyup[0](keyEvent('KeyA'));
-vm.runInContext("lastAt=performance.now();latestFeedback.tool=[.66,-.12,.18];lastPositions=vectors.home.slice();targets=vectors.home.slice()",context);
-assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:[.66,-.12,.18]})",context));
+vm.runInContext("lastAt=performance.now();latestFeedback.tool=[.15,.025,.11];lastPositions=vectors.home.slice();targets=vectors.home.slice()",context);
+assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:[.15,.025,.11]})",context));
 const cancelledBefore=vm.runInContext('view.cancelled||0',context);
 emit({type:'error',message:'Tool target exceeds joint or floor limits'});
 assert(!vm.runInContext('held',context),'A device rejection still stops motion');
 assert(vm.runInContext('view.cancelled',context)>cancelledBefore,'Rejection clears renderer drag state');
-assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:[.66,-.12,.18]})",context),'A new grab works after rejection without reconnecting');
+assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:[.15,.025,.11]})",context),'A new grab works after rejection without reconnecting');
 vm.runInContext('stopGesture()',context);
 // A quick swipe can finish before the next 50 Hz command slot. Its final
 // target survives pointer-up, including while waiting for an idle ownership handoff.
 vm.runInContext("setOwnership(false);operatorBusy=true;claimInFlight=false;lastAt=performance.now();lastSentAt=performance.now();",context);
-assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:[.66,-.12,.18]})",context));
+assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:[.15,.025,.11]})",context));
 assert.deepEqual(ws.sent.at(-1),{type:'claim',take_idle:true});
-vm.runInContext("view.onEdit({phase:'move',kind:'drive',point:[.65,-.16,.18]});view.onEdit({phase:'end',cancelled:false})",context);
+vm.runInContext("view.onEdit({phase:'move',kind:'drive',point:[.14,.045,.11]});view.onEdit({phase:'end',cancelled:false})",context);
 windowEvents.pointerup[0]({});
 emit({type:'claimed',session_id:'operator',session_sequence:33});
 now+=20;timers.filter(v=>v.ms===20).forEach(v=>v.fn());
-assert.deepEqual(ws.sent.at(-1).tool_target,[.65,-.16,.18]);
+assert.deepEqual(ws.sent.at(-1).tool_target,[.14,.045,.11]);
 assert(ws.sent.at(-1).enabled,'A released drag gets a chance to reach the device');
 vm.runInContext("latestFeedback.tool=cartTarget.slice()",context);
 now+=20;timers.filter(v=>v.ms===20).forEach(v=>v.fn());
 assert.equal(ws.sent.at(-1).enabled,false,'A settled drag holds as soon as feedback arrives');
 assert(vm.runInContext("view.onEdit({phase:'start',kind:'drive',point:latestFeedback.tool})",context));
-vm.runInContext("view.onEdit({phase:'move',kind:'drive',point:[.66,-.12,.18]});view.onEdit({phase:'end',cancelled:true})",context);
+vm.runInContext("view.onEdit({phase:'move',kind:'drive',point:[.15,.025,.11]});view.onEdit({phase:'end',cancelled:true})",context);
 assert(vm.runInContext('!canvasDrag&&!held',context),'Cancelled drags never settle their old target');
 // Feedback interruptions are reported, without changing the returned pose.
 vm.runInContext('feedbackArrivals=[{at:performance.now(),gap:92},{at:performance.now(),gap:95},{at:performance.now(),gap:90}];health()',context);
@@ -292,6 +294,31 @@ restored.emit(resumed);run('runDemoStep(performance.now())');
 assert(restored.sent.at(-1).enabled,'The active demo continues once live feedback returns');
 element('demo-toggle').onclick();
 assert(!restored.sent.at(-1).enabled,'Ending the demo returns to manual controls');
+assert(element('scene-random').hidden,'Legacy workloads do not offer random placement');
+run('current.arm.capabilities.random_ball=true; health();');
+assert(!element('scene-random').hidden&&!element('scene-random').disabled);
+element('scene-random').onclick();
+const randomReset=restored.sent.at(-1);
+assert(randomReset.reset_scene&&randomReset.random_ball&&!randomReset.enabled);
+assert(element('demo-toggle').disabled,'Wait for a confirmed ball position before running the demo');
+run('receiveFeedback({...latestFeedback,session_id:session,ball:{p:[.13,.09,.024],reset:'+randomReset.sequence+',randomized:true,held:false,placed:false}},performance.now());health();');
+assert(!element('demo-toggle').disabled);
+element('demo-toggle').onclick();
+run('latestFeedback.positions[5]=.06;runDemoStep(performance.now());runDemoStep(performance.now());');
+assert.deepEqual(restored.sent.at(-1).tool_target.slice(0,2),[.13,.09],'Demo uses the random pickup position');
+run('demo.step=demo.moves.length-1;runDemoStep(performance.now());');
+assert(run('!!demo'),'Opening the gripper alone cannot score a placement');
+run('latestFeedback.ball.placed=true;runDemoStep(performance.now());');
+assert.match(element('demo-progress').textContent,/delivered/);
+run('receiveFeedback({...latestFeedback,ball:{...latestFeedback.ball,placed:false}},performance.now());');
+assert.match(element('demo-progress').textContent,/delivered/,'Brief contact bounce preserves completed task status');
+element('scene-reset').onclick();
+const homeReset=restored.sent.at(-1);
+assert(homeReset.reset_scene&&!homeReset.random_ball&&!homeReset.enabled);
+assert(element('demo-progress').hidden,'Clear old success when starting a new trial');
+run('receiveFeedback({...latestFeedback,session_id:session,ball:{p:[.15,.025,.024],reset:'+homeReset.sequence+',randomized:false,held:false,placed:false}},performance.now());health();');
+assert(!element('scene-random').disabled,'Randomization is ready for the next trial');
+
 restored.close();
 assert(run('retryTimer!==null'));
 run('stopConnection()');

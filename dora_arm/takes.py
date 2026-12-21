@@ -6,7 +6,7 @@ import logging
 import os
 from tempfile import NamedTemporaryFile
 
-from .model import PERIOD
+from .model import PERIOD, validate_positions
 
 MAX_SAMPLES = 12_000
 MAX_SECONDS = 60
@@ -32,6 +32,9 @@ class Takes:
             self.error = "Could not load the last recording"
 
     def _load(self, frames):
+        # Legacy six-value recordings cannot be reinterpreted as GEM data.
+        for frame in frames:
+            validate_positions(frame["feedback"]["positions"])
         first = frames[0]["monotonic_s"] if frames else 0
         offsets = [frame["monotonic_s"] - first for frame in frames]
         if any(a >= b for a, b in zip(offsets, offsets[1:])):

@@ -75,8 +75,8 @@ async def foxglove_ticks(client, url, boot_id):
                 opcode, subscription, _ = struct.unpack_from("<BIQ", message.data)
                 if (opcode, subscription) == (1, 1):
                     feedback = json.loads(message.data[13:])
-                    if len(feedback["positions"]) != 6:
-                        raise ValueError("Foxglove feedback did not contain six joint positions")
+                    if len(feedback["positions"]) not in (6, 8):
+                        raise ValueError("Unexpected joint count in Foxglove feedback (expected GEM or legacy arm)")
                     ticks.append(feedback["tick"])
                     if len(ticks) == 2:
                         if not confirmed_boot:

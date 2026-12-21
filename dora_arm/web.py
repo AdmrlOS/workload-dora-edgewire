@@ -6,6 +6,7 @@ from .foxglove import add_foxglove_route
 from pathlib import Path
 from aiohttp import web, WSMsgType
 from .session import ControlSession
+from .gem import Skill
 
 
 def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_command=None, feedback_signal=None, captures=None):
@@ -16,10 +17,14 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
         response = await handler(request)
         if not response.prepared:
             response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
-                'Content-Security-Policy':"default-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"})
+                'Content-Security-Policy':"default-src 'self'; img-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"})
         return response
 
     app = web.Application(client_max_size=16384, middlewares=[headers])
+    skill = Skill(store, gate, on_command, captures)
+    app.router.add_post('/api/gem',skill.handle)
+    app.on_shutdown.append(skill.shutdown)
+    app.cleanup_ctx.append(skill.monitor)
     async def state(request):
         value = store.snapshot()
         return web.json_response(value, status=503 if request.path=='/healthz' and not value['healthy'] else 200)
@@ -37,7 +42,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
             source='Workload endpoint; use make run for a verified EdgeWire route'))
 
     async def asset(request):
-        names = {'/':'index.html','/app.js':'app.js','/recording.js':'recording.js','/datagram-transport.js':'datagram-transport.js','/auth-ui.js':'auth-ui.js','/foxglove-client.js':'foxglove-client.js','/arm-gl.js':'arm-gl.js','/style.css':'style.css','/foxglove.html':'foxglove.html','/dora-logo.svg':'dora-logo.svg','/admiral-logo-ink.svg':'admiral-logo-ink.svg','/admiral-icon.svg':'admiral-icon.svg','/Archivo.woff2':'Archivo.woff2','/IBMPlexMono-Regular.woff2':'IBMPlexMono-Regular.woff2','/paper-tile.webp':'paper-tile.webp'}
+        names = {'/':'index.html','/app.js':'app.js','/recording.js':'recording.js','/datagram-transport.js':'datagram-transport.js','/auth-ui.js':'auth-ui.js','/foxglove-client.js':'foxglove-client.js','/fulfilment.js':'fulfilment.js','/gem-policy.js':'gem-policy.js','/gem-handoff.js':'gem-handoff.js','/cameras.js':'cameras.js','/gem.bin':'gem.bin','/gem-credits.txt':'gem-credits.txt','/arm-gl.js':'arm-gl.js','/style.css':'style.css','/foxglove.html':'foxglove.html','/dora-logo.svg':'dora-logo.svg','/admiral-logo-ink.svg':'admiral-logo-ink.svg','/admiral-icon.svg':'admiral-icon.svg','/Archivo.woff2':'Archivo.woff2','/IBMPlexMono-Regular.woff2':'IBMPlexMono-Regular.woff2','/paper-tile.webp':'paper-tile.webp'}
         return web.FileResponse(Path(web_root)/names[request.path])
 
     async def layout(request):
@@ -103,5 +108,5 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
     app.router.add_get('/viewer/foxglove',foxglove_links)
     add_foxglove_route(app, store, '/foxglove-ws')
     for path in ('/api/state','/healthz'): app.router.add_get(path,state)
-    for path in ('/','/app.js','/recording.js','/datagram-transport.js','/auth-ui.js','/foxglove-client.js','/arm-gl.js','/style.css','/foxglove.html','/dora-logo.svg','/admiral-logo-ink.svg','/admiral-icon.svg','/Archivo.woff2','/IBMPlexMono-Regular.woff2','/paper-tile.webp'): app.router.add_get(path,asset)
+    for path in ('/','/app.js','/recording.js','/datagram-transport.js','/auth-ui.js','/foxglove-client.js','/fulfilment.js','/gem-policy.js','/gem-handoff.js','/cameras.js','/arm-gl.js','/gem.bin','/gem-credits.txt','/style.css','/foxglove.html','/dora-logo.svg','/admiral-logo-ink.svg','/admiral-icon.svg','/Archivo.woff2','/IBMPlexMono-Regular.woff2','/paper-tile.webp'): app.router.add_get(path,asset)
     return app

@@ -1,18 +1,18 @@
 {
   "configById": {
     "3D!arm": {
-      "title": "Dora arm and ball",
+      "title": "GEM arm and PincOpen",
       "followMode": "follow-none",
       "followTf": "base_link",
       "cameraState": {
         "perspective": true,
-        "distance": 2.2,
+        "distance": 1.25,
         "phi": 65,
         "thetaOffset": 135,
         "targetOffset": [
-          0.35,
-          0,
-          0.35
+          0.1,
+          0.1,
+          0.29
         ],
         "target": [
           0,
@@ -81,22 +81,50 @@
         {
           "timestampMethod": "receiveTime",
           "value": "/joint_states.position[0]",
-          "label": "Base measured",
+          "label": "Shoulder pitch",
           "color": "#177d67",
           "enabled": true
         },
         {
           "timestampMethod": "receiveTime",
           "value": "/joint_states.position[1]",
-          "label": "Shoulder measured",
+          "label": "Shoulder roll",
           "color": "#367bc1",
           "enabled": true
         },
         {
           "timestampMethod": "receiveTime",
           "value": "/joint_states.position[2]",
-          "label": "Elbow measured",
+          "label": "Upper arm twist",
           "color": "#788d37",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[3]",
+          "label": "Elbow",
+          "color": "#c25620",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[4]",
+          "label": "Forearm twist",
+          "color": "#aa4caa",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[5]",
+          "label": "Wrist pitch",
+          "color": "#1493a3",
+          "enabled": true
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[6]",
+          "label": "Wrist roll",
+          "color": "#ae3442",
           "enabled": true
         }
       ],

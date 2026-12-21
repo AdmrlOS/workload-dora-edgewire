@@ -1,0 +1,291 @@
+"""Approved GEM simulation skills. All motion remains inside the Dora control gate."""
+import asyncio
+from contextlib import suppress
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import sys
+import time
+
+from aiohttp import web
+from .model import HOME, inverse_kinematics, validate_positions
+from .physics import DROP_ZONE, APPROACH_HEIGHT, LIFT_HEIGHT, valid_ball_pickup
+from .blocks import SURVEY
+from .fulfilment import Fulfilment
+from .assistant import Assistant
+from .runtime_stats import ResourceSampler
+from .session import ControlSession
+
+MAX_BODY = 1024 * 1024
+
+
+def waypoints(pickup):
+    """Validate the entire visual pick before approaching the bench."""
+    if (not isinstance(pickup, list) or len(pickup) != 2 or
+            any(type(v) not in (float, int) or not math.isfinite(v) for v in pickup)):
+        raise ValueError('Invalid visual estimate')
+    x, y = pickup
+    if not valid_ball_pickup(x, y):
+        raise ValueError('Ball outside trained pickup region. Randomize or reset the ball.')
+    drop = DROP_ZONE[:2]
+    stages = [('Approach', pickup, APPROACH_HEIGHT, .06), ('Descend', pickup, .027, .06),
+              ('Grasp', pickup, .027, .025), ('Lift', pickup, LIFT_HEIGHT, .025),
+              ('Transfer', drop, LIFT_HEIGHT, .025), ('Lower', drop, .040, .025),
+              ('Release', drop, .040, .06), ('Retract', drop, .100, .06)]
+    return [(label, validate_positions(inverse_kinematics(xy+[z], HOME[:7]+[gap])))
+            for label, xy, z, gap in stages]
+
+
+def near(a, b):
+    return len(a) == len(b) == 8 and all(abs(x-y) < tol for x,y,tol in zip(a,b,[.0032]*7+[.00055]))
+
+
+def load_percent():
+    try:
+        return round(int(Path('/sys/class/devfreq/17000000.gpu/device/load').read_text()) / 10, 1)
+    except (OSError, ValueError):
+        return None
+
+
+class Skill:
+    def __init__(self, store, gate, on_command, captures):
+        self.store, self.gate, self.on_command, self.captures = store, gate, on_command, captures
+        self.socket = os.getenv('GEM_SOCKET')
+        self.running = None
+        self.lock = asyncio.Lock()
+        self.fulfilment = Fulfilment(self)
+        self.state = dict(active=False, fulfilment=True, kind=None, order=None, stage='Ready', trials=0, successes=0,
+                          available=bool(self.socket), models=[], busy=False, load=None,
+                          resources=dict(cpu_pct=None, memory_mib=None, limit_mib=None))
+        if self.socket:
+            root = Path(os.getenv('GEM_MODEL_ROOT', '/data/dora-arm'))
+            self.state['models'] = [k for k in ('act','xvla') if (root/('gem-'+k)/'model.safetensors').is_file()]
+        self.assistant = Assistant(self)
+        store.gem = self.state
+        store.stop_skill = self.stop
+
+    def frame(self):
+        s = self.store.snapshot()
+        f = s['observations'].get('arm/feedback')
+        if (not s['healthy'] or s['arm']['simulated'] is not True or s['arm']['model'] != 'gem'
+                or not f or s['topics']['arm/feedback']['age_ms'] > 200
+                or f.get('replayed') or f.get('stop_latched') or f.get('workspace_limited')
+                or (self.captures and self.captures.blocks_motion)):
+            raise ValueError('Live, healthy GEM simulator feedback required')
+        return f
+
+    def stop(self, run_id):
+        if self.running and not self.running.done() and self.state['active'] and run_id == self.state.get('run_id'):
+            self.running.cancel()
+
+    async def monitor(self, app):
+        resources = ResourceSampler()
+
+        def read_stats():
+            return dict(load=load_percent() if self.socket else None, resources=resources.sample())
+
+        async def sample():
+            while True:
+                self.state.update(await asyncio.to_thread(read_stats))
+                await asyncio.sleep(.25 if self.state['busy'] else 1.)
+        tasks = [asyncio.create_task(self.assistant.model.supervise())]
+        if self.socket or sys.platform == 'linux':
+            tasks.append(asyncio.create_task(sample()))
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def shutdown(self, app):
+        if self.running:
+            self.running.cancel()
+            await asyncio.gather(self.running, return_exceptions=True)
+
+    async def infer(self, mode, model, q, pair):
+        if self.lock.locked():
+            raise ValueError('GPU is busy')
+        if model not in self.state['models']:
+            raise ValueError('Model is unavailable on this device')
+        if any(not isinstance(pair.get(k), str) or not 48 <= len(pair[k]) <= 480000 for k in ('head', 'wrist')):
+            raise ValueError('Two JPEG images required')
+        request = dict(mode=mode, model=model, positions=q, head=pair['head'], wrist=pair['wrist'])
+        result = await self.worker(request)
+        # Never publish physical predictions, images or joint readings in telemetry.
+        self.state['metrics'] = {k:result[k] for k in ('ms','setup_ms','peak_mb','device','chunk','model')}
+        return result
+
+    async def worker(self, request):
+        async with self.lock:
+            self.state['busy'] = True
+            try:
+                async with asyncio.timeout(55):
+                    reader, writer = await asyncio.open_unix_connection(self.socket)
+                    try:
+                        writer.write(json.dumps(request, allow_nan=False).encode()+b'\n')
+                        await writer.drain()
+                        result = json.loads(await reader.readline())
+                    finally:
+                        writer.close()
+                        with suppress(OSError):
+                            await writer.wait_closed()
+            finally:
+                self.state['busy'] = False
+            if 'error' in result:
+                raise ValueError(result['error'])
+            return result
+
+    async def move(self, name, goal):
+        self.state['stage'] = name
+        first = self.seq+1
+        async with asyncio.timeout(5):
+            while True:
+                s = self.control.state()
+                if not s['operator']['owned']:
+                    raise ValueError('Control passed to another operator')
+                f = self.frame()
+                if (self.reset != f['ball']['reset'] or
+                        f.get('blocks', {}).get('revision') != self.revision):
+                    raise ValueError('Scene changed')
+                arrived = (f['session_id']==self.control.id and f['applied_sequence']>=first
+                           and near(f['positions'], goal) and max(map(abs, f['velocities']))<1e-5)
+                self.seq += 1
+                self.control.handle(dict(type='target', positions=goal, sequence=self.seq,
+                                         enabled=not arrived, freshness_token=s['freshness_token']))
+                if arrived:
+                    await asyncio.sleep(.11)
+                    return self.frame()
+                await asyncio.sleep(1/30)
+
+    async def wait_still(self, operation, start):
+        task = asyncio.ensure_future(operation)
+        try:
+            while True:
+                if not self.gate.status(self.control.id)['owned']:
+                    raise ValueError('Operator lease lost during inference')
+                self.control.handle(dict(type='claim'))
+                f = self.frame()
+                if (f.get('blocks') != start.get('blocks') or not near(f['positions'], SURVEY) or max(map(abs, f['velocities']))>1e-5
+                        or f['ball']['reset'] != self.reset or (not f.get('blocks') and f['ball']['held'])
+                        or math.dist(f['ball']['p'],start['ball']['p']) > .001):
+                    raise ValueError('Scene moved during inference')
+                if task.done():
+                    return task.result()
+                await asyncio.wait([task], timeout=.08)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def execute(self):
+        start = time.monotonic()
+        events = []
+        try:
+            f = await self.move('Survey', SURVEY)
+            self.state['stage'] = 'Awaiting camera pair'
+            self.survey_tick = f['tick']
+            self.ready.set()
+            async with asyncio.timeout(20):
+                pair = await self.wait_still(self.pair, f)
+            self.state['stage'] = 'Locating ball'
+            prediction = await self.wait_still(self.infer('ball','act',f['positions'],pair), f)
+            goals = waypoints(prediction['pickup'])
+            self.state['pickup_mm'] = [round(x*1000,1) for x in prediction['pickup']]
+            for label, goal in goals:
+                f = await self.move(label, goal)
+                ball = f['ball']
+                if label in ('Grasp','Lift','Transfer','Lower') and not ball['held']:
+                    raise ValueError('Missed or lost grasp')
+                if label in ('Grasp','Lift','Release','Retract'):
+                    if label=='Lift' and ball['p'][2] < .080:
+                        raise ValueError('Lift not confirmed')
+                    if label=='Release' and ball['held']:
+                        raise ValueError('Release not confirmed')
+                    if label=='Retract' and (ball['held'] or not ball['placed']):
+                        raise ValueError('Ball missed the pad')
+                    events.append(label if label!='Retract' else 'Placed')
+                    self.state['events'] = events[:]
+            self.state['successes'] += 1
+            self.state['stage'] = 'Placed on blue pad'
+        except asyncio.CancelledError:
+            self.state['stage'] = 'Stopped'
+        except TimeoutError:
+            self.state['stage'] = 'Stopped · observation or motion timed out'
+        except (OSError, ValueError) as exc:
+            self.state['stage'] = 'Stopped · ' + str(exc)[:128]
+        except Exception:
+            self.state['stage'] = 'Stopped · policy error'
+            raise
+        finally:
+            self.control.close()
+            self.state.update(active=False, seconds=round(time.monotonic()-start,2))
+            self.ready.set()
+
+    async def dispatch(self, data):
+        if not isinstance(data, dict) or data.get('boot') != self.store.boot_id:
+            raise ValueError('Reconnect to the current simulator')
+        op = data.get('op')
+        if op=='stop':
+            self.stop(data.get('id'))
+            return dict(ok=True)
+        if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
+            return await self.assistant.dispatch(data)
+        if op == 'fault':
+            return await self.fulfilment.dispatch(data)
+        if not self.socket or not Path(self.socket).is_socket():
+            raise ValueError('GPU worker is unavailable')
+        if op=='pair':
+            if (self.state['kind'] != 'ball' or not self.state['active'] or data.get('id')!=self.state['run_id'] or self.pair.done()
+                    or self.state['stage']!='Awaiting camera pair' or type(data.get('tick')) is not int
+                    or not self.survey_tick <= data['tick'] <= self.frame()['tick']):
+                raise ValueError('Expired observation')
+            self.pair.set_result(data)
+            return dict(ok=True)
+        if self.state['active'] or self.lock.locked():
+            raise ValueError('A GEM task is already running')
+        if op in ('shadow','real-shadow'):
+            q = data.get('positions')
+            if (not isinstance(q,list) or len(q)!=8 or
+                    any(type(x) not in (int,float) or not math.isfinite(x) or abs(x)>720 for x in q)):
+                raise ValueError('Invalid shadow pose')
+            if op=='shadow':
+                validate_positions(q)
+            return await self.infer(op,data.get('model'),q,data)
+        if op!='start' or 'act' not in self.state['models']:
+            raise ValueError('Unknown or unavailable skill')
+        f = self.frame()
+        owner = data.get('session')
+        if not isinstance(owner,str) or not self.gate.status(owner)['owned']:
+            raise ValueError('Only the active operator can start a simulated task')
+        if f.get('blocks'):
+            raise ValueError('Switch to the ball demo first')
+        if f['ball']['held'] or f['ball']['placed']:
+            raise ValueError('Reset or randomize the ball first')
+        if any(abs(v)>1e-5 for v in f['velocities']):
+            raise ValueError('Release manual control before starting')
+        self.control = ControlSession(self.store,self.gate,self.on_command,captures=self.captures)
+        self.control.handle(dict(type='claim', take_idle=True))
+        self.seq, self.reset = 0, f['ball']['reset']
+        self.revision = None
+        self.ready, self.pair = asyncio.Event(), asyncio.get_running_loop().create_future()
+        run_id = secrets.token_hex(8)
+        self.state.update(active=True, kind='ball', order=None, run_id=run_id, trials=self.state['trials']+1,
+                          stage='Starting', events=[], seconds=None, pickup_mm=None)
+        self.running = asyncio.create_task(self.execute())
+        await self.ready.wait()
+        if not self.state['active'] or self.state['run_id']!=run_id:
+            raise ValueError(self.state['stage'])
+        return dict(id=run_id,tick=self.survey_tick)
+
+    async def handle(self, request):
+        if request.headers.get('Origin') not in ('http://'+request.host,'https://'+request.host):
+            raise web.HTTPForbidden()
+        if request.content_type!='application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            data = await request.clone(client_max_size=MAX_BODY).json()
+            return web.json_response(await self.dispatch(data))
+        except (ValueError, OverflowError, OSError, TypeError) as exc:
+            return web.json_response(dict(error=str(exc)[:160]),status=400)

@@ -63,8 +63,8 @@ async def observe_playback(client, base, saved):
                     completed.add(sample["loop"])
                 elif sub_id == 3:
                     arm = sample["entities"][0]
-                    assert arm["frame_id"] == "base_link" and len(arm["cylinders"]) == 4
-                    raised |= arm["spheres"][0]["pose"]["position"]["z"] > 0.20
+                    assert arm["frame_id"] == "base_link" and len(arm["cylinders"]) >= 14
+                    raised |= arm["spheres"][0]["pose"]["position"]["z"] > 0.07
                 if len(completed) >= 2 and placed and raised:
                     return sorted(completed)
     raise RuntimeError("No complete recording observed")
@@ -72,6 +72,8 @@ async def observe_playback(client, base, saved):
 
 async def main(base):
     async with ClientSession() as client:
+        # Start recording after the block-to-ball scene change has settled.
+        await exercise(base, prepare_only=True)
         await transition(client, base, "record", "recording")
         try:
             motion = await exercise(base)

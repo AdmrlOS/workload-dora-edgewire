@@ -29,7 +29,7 @@ class DatagramTests(unittest.IsolatedAsyncioTestCase):
         self.service.datagram_received(encode(data),self.address)
         return data
     def target(self,**values):
-        return self.send('target',sequence=values.pop('sequence',1),positions=[0,.45,.75,-.4,0,.04],enabled=True,freshness_token=self.token,**values)
+        return self.send('target',sequence=values.pop('sequence',1),positions=[.7,.2,0,.9,0,.3,0,.04],enabled=True,freshness_token=self.token,**values)
     def test_old_packet_cannot_replay_a_movement_after_release(self):
         self.send('claim');packet=self.target();self.assertTrue(self.gate.latest()['enabled'])
         self.send('release');self.service.datagram_received(encode(packet),self.address)
@@ -38,7 +38,7 @@ class DatagramTests(unittest.IsolatedAsyncioTestCase):
         self.send('claim');self.now+=.46;self.target()
         self.assertIsNone(self.gate.latest())
         self.assertEqual(self.sent[-1][0]['type'],'error')
-        self.send('target',sequence=2,positions=[0]*6,_unexpected=True)
+        self.send('target',sequence=2,positions=[0]*8,_unexpected=True)
         self.assertIsNone(self.gate.latest())
         self.service.datagram_received(encode(dict(type='claim',_client='b'*32,_packet=100,session_id=self.session.id)),self.address)
         self.assertEqual(self.service.peers[self.address]['number'],self.number)
@@ -78,9 +78,9 @@ class DatagramTests(unittest.IsolatedAsyncioTestCase):
             self.service.datagram_received(data,('127.0.0.1',30001))
         self.assertEqual(len(self.service.peers),1);self.assertIsNone(self.gate.latest())
     async def test_fast_feedback_fits_one_datagram(self):
-        self.store.update('arm/feedback',dict(positions=[.123456789]*6,velocities=[.123456789]*6,tool=[.123456789]*3,
-            session_id=self.session.id,applied_sequence=9007199254740000,tick=1000000000,mode='holding',
-            stop_latched=False,workspace_limited=False,ball=dict(p=[.123456789]*3,r=.024,held=False,placed=False,reset=9007199254740000),pipeline=dict(bridge_to_controller_ms=1.123456789,
+        self.store.update('arm/feedback',dict(positions=[.123456789]*8,velocities=[.123456789]*8,tool=[.123456789]*3,
+            session_id=self.session.id,applied_sequence=9007199254740000,tick=1000000000,source_tick=1000000000,replayed=False,mode='feedback_timeout',
+            stop_latched=False,workspace_limited=False,ball=dict(p=[.123456789]*3,r=.024,held=False,placed=False,reset=9007199254740000,randomized=False),pipeline=dict(bridge_to_controller_ms=1.123456789,
             controller_to_driver_ms=2.123456789,device_processing_ms=3.246913578)))
         signal=asyncio.Event();task=asyncio.create_task(self.service.publish_feedback(signal));signal.set()
         await asyncio.sleep(0);task.cancel();await asyncio.gather(task,return_exceptions=True)

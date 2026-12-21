@@ -6,7 +6,7 @@ import time
 import uuid
 from collections import deque
 from .model import JOINTS, GEOMETRY, HOME
-from .physics import DROP_ZONE, BALL_HOME, PICKUP_AREA, APPROACH_HEIGHT, LIFT_HEIGHT
+from .physics import DROP_ZONE, DROP_RADIUS, BALL_HOME, PICKUP_AREA, APPROACH_HEIGHT, LIFT_HEIGHT
 
 TOPICS = {
     'joint_states': ('dora_arm/JointState', 200),
@@ -23,6 +23,7 @@ class Store:
     def __init__(self, boot_id=None, revision=None, clock=time.monotonic):
         self.lock, self.clock = threading.Lock(), clock
         self.boot_id = boot_id or os.environ.get('DEMO_BOOT_ID') or str(uuid.uuid4())
+        self.gem = {}
         self.revision = revision or os.environ.get('IMAGE_REVISION','development')
         self.started, self.sequence = clock(), 0
         self.values = {}
@@ -54,11 +55,11 @@ class Store:
                 topics[name] = dict(type=kind, target_hz=target, received=self.counts[name],
                     hz=round(hz,1), age_ms=round(age*1000,1) if age is not None else None,
                     fresh=age is not None and (target==0 or age<max(0.5,2.5/target)))
-            return dict(runtime="dora", schema_version=2, boot_id=self.boot_id, image_revision=self.revision,
-                recording=copy.copy(self.values.get('arm/recording')),
+            return dict(runtime="dora", schema_version=3, boot_id=self.boot_id, image_revision=self.revision,
+                gem=copy.copy(self.gem), recording=copy.copy(self.values.get('arm/recording')),
                 sequence=self.sequence, uptime_s=round(now-self.started,2),
                 healthy=all(t['fresh'] for t in topics.values() if t['target_hz'] > 0), topics=topics,
                 observations=copy.deepcopy(self.values),
-                arm=dict(joints=JOINTS, geometry=GEOMETRY, home=HOME, simulated=True,control_hz=200,command_hz=50,
-                    capabilities=dict(cartesian=True,physics=True),scene=dict(ball_home=BALL_HOME,drop_zone=DROP_ZONE,
+                arm=dict(model="gem",joints=JOINTS, geometry=GEOMETRY, home=HOME, simulated=True,control_hz=200,command_hz=50,
+                    capabilities=dict(cartesian=True,physics=True,random_ball=True),scene=dict(ball_home=BALL_HOME,drop_zone=DROP_ZONE,drop_radius=DROP_RADIUS,
                         pickup_area=PICKUP_AREA,approach_height=APPROACH_HEIGHT,lift_height=LIFT_HEIGHT)))

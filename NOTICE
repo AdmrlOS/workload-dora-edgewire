@@ -8,3 +8,33 @@ The dashboard displays the upstream Dora wordmark from
 https://github.com/dora-rs/dora/blob/v1.2.0/docs/src/logo.svg.
 Admiral brand assets identify EdgeWire. Archivo and IBM Plex Mono retain their
 SIL Open Font Licenses in licenses/. Product names belong to their owners.
+
+GEM model credits
+
+GEM © 2026 Joseph Clinton • https://joeclinton.me/gem/
+The arm, wrist bracket and stand use GEM's assembled URDF/OBJ materials
+and printable mount parts, adapted under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+https://joeclinton.me/gem/assets/urdf/GEM/urdf/GEM.urdf
+https://github.com/Joeclinton1/gem/releases
+
+PincOpen by Pollen Robotics • https://pollen-robotics.github.io/PincOpen/
+The gripper remains under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+https://github.com/pollen-robotics/PincOpen
+
+For this simulator the meshes were transformed into local joint frames,
+simplified, smoothed and quantized. The fingers and linkage were separated
+and reposed for animation. Each adapted asset retains its respective terms.
+The optical centres and stand placement are simulation estimates.
+See scripts/build_gem_mesh.py for the conversion and print comparisons.
+
+Offline language planning
+
+Qwen3-1.7B, Qwen Team, distributed under Apache-2.0 (see LICENSE).
+https://huggingface.co/Qwen/Qwen3-1.7B
+GGUF Q4_K_M quantization by Unsloth, revision d7f544eead698dbd1f15126ef60b45a1e1933222
+https://huggingface.co/unsloth/Qwen3-1.7B-GGUF
+llama.cpp b7945, ggml authors, MIT. See licenses/llama*.txt for the
+runtime, cpp-httplib and nlohmann/json notices. The model and runtime
+are included in the image. No model files are fetched at device startup.

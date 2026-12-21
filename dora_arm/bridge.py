@@ -93,7 +93,9 @@ async def record(store, directory):
     handler = TelemetryFile(directory / "telemetry.jsonl", maxBytes=4 * 1024 * 1024, backupCount=3)
     try:
         while True:
-            record = LogRecord("telemetry", 20, "", 0, json.dumps(store.snapshot(), separators=(",", ":"),
+            snapshot = store.snapshot()
+            snapshot['gem'].pop('assistant', None)  # Keep user prompts out of the rolling log.
+            record = LogRecord("telemetry", 20, "", 0, json.dumps(snapshot, separators=(",", ":"),
                                allow_nan=False), (), None)
             await asyncio.to_thread(handler.emit, record)
             await asyncio.sleep(0.2)
@@ -104,7 +106,10 @@ async def record(store, directory):
 async def serve():
     store, gate, captures = Store(), ControlGate(), CaptureControls()
     web_feedback, udp_feedback, changed, stopped = (asyncio.Event() for _ in range(4))
-    directory = Path("/data/dora-arm")
+    preview = os.environ.get("DORA_PREVIEW_DIR")
+    host = "127.0.0.1" if preview else "0.0.0.0"
+    directory = Path(preview or "/data/dora-arm")
+    web_root = Path(__file__).resolve().parents[1] / "www"
     (directory / "last-boot.json").write_text(json.dumps(dict(boot_id=store.boot_id,
         image_revision=store.revision, started_at_unix_ms=round(time.time() * 1000))) + "\n")
     loop = asyncio.get_running_loop()
@@ -117,7 +122,7 @@ async def serve():
         store.update("arm/teleop_metrics", metric)
 
     udp = DatagramService(store, gate, changed.set, on_metrics, captures=captures)
-    endpoints = [(web.AppRunner(create_app(store, gate, on_metrics=on_metrics,
+    endpoints = [(web.AppRunner(create_app(store, gate, web_root=web_root, on_metrics=on_metrics,
                   on_command=changed.set, feedback_signal=web_feedback, captures=captures), access_log=None),
                   int(os.environ.get("PORT", 8080))),
                  (web.AppRunner(create_foxglove_app(store), access_log=None),
@@ -126,8 +131,8 @@ async def serve():
     try:
         for runner, port in endpoints:
             await runner.setup()
-            await web.TCPSite(runner, "0.0.0.0", port).start()
-        await loop.create_datagram_endpoint(lambda: udp, local_addr=("0.0.0.0", int(os.environ.get("DATAGRAM_PORT", 8081))))
+            await web.TCPSite(runner, host, port).start()
+        await loop.create_datagram_endpoint(lambda: udp, local_addr=(host, int(os.environ.get("DATAGRAM_PORT", 8081))))
         jobs = [asyncio.create_task(job) for job in (
             read_graph(node, store, web_feedback, udp_feedback, captures, takes, stopped),
             send_commands(node, gate, changed, captures), udp.publish_states(), udp.publish_feedback(udp_feedback),

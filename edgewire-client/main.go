@@ -104,6 +104,8 @@ type gateway struct {
 	dial    func(context.Context, string) (link, error)
 	auth    *localAuth
 	fox     *foxgloveProxy
+	gemDial func(context.Context, string) (link, error)
+	gemBusy atomic.Bool
 }
 
 // Report only stable SDK error fields. Wrapped errors and reasons may contain
@@ -133,6 +135,11 @@ func connectionFailure(err error) string {
 			"internal":                "EdgeWire could not complete the connection. Check the Admiral backend and device logs.",
 		}
 		if message, ok := messages[detail.Kind]; ok {
+			// A missing service is rejected before the device is contacted (404).
+			// A device can refuse a configured service during a workload restart (409).
+			if detail.Kind == "service_not_configured" && detail.Code == http.StatusConflict {
+				message = "The device could not open the EdgeWire service. Check workload health and recent restarts in Admiral."
+			}
 			if detail.Kind == "no_path" && detail.RelayNotEntitled {
 				message = "No direct EdgeWire network path to the device, and this session does not permit relay. Check the organisation's relay entitlement and network configuration."
 			}
@@ -246,7 +253,7 @@ func (g *gateway) setup(w http.ResponseWriter, r *http.Request) {
 			err = ctx.Err()
 		}
 		message := connectionFailure(err)
-		log.Printf("EdgeWire arm connection: %s", message)
+		log.Printf("EdgeWire UDP service %q: %s", g.cfg.service, message)
 		status := http.StatusBadGateway
 		var detail *edgewire.Error
 		switch {
@@ -488,6 +495,8 @@ func (g *gateway) pump(t *ticket, s *webtransport.Session) {
 func (g *gateway) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/session", g.setup)
+	mux.HandleFunc("/api/gem", g.gem)
+	mux.HandleFunc("/api/plan", g.planSkill)
 	mux.HandleFunc("/wt", g.upgrade)
 	mux.HandleFunc("/viewer/foxglove", g.foxgloveStatus)
 	for _, path := range []string{"/auth/status", "/auth/start", "/auth/logout"} {
@@ -507,9 +516,9 @@ func (g *gateway) handler() http.Handler {
 	})
 	// Explicit assets only: never serve certificates, source, credentials or directories.
 	for path, name := range map[string]string{"/": "index.html", "/app.js": "app.js", "/recording.js": "recording.js", "/auth-ui.js": "auth-ui.js", "/datagram-transport.js": "datagram-transport.js",
-		"/dora-logo.svg": "dora-logo.svg",
+		"/dora-logo.svg":        "dora-logo.svg",
 		"/admiral-logo-ink.svg": "admiral-logo-ink.svg", "/admiral-icon.svg": "admiral-icon.svg", "/Archivo.woff2": "Archivo.woff2", "/IBMPlexMono-Regular.woff2": "IBMPlexMono-Regular.woff2", "/paper-tile.webp": "paper-tile.webp",
-		"/arm-gl.js": "arm-gl.js", "/style.css": "style.css", "/foxglove.html": "foxglove.html", "/foxglove-client.js": "foxglove-client.js"} {
+		"/fulfilment.js": "fulfilment.js", "/gem-policy.js": "gem-policy.js", "/gem-handoff.js": "gem-handoff.js", "/cameras.js": "cameras.js", "/arm-gl.js": "arm-gl.js", "/gem.bin": "gem.bin", "/gem-credits.txt": "gem-credits.txt", "/style.css": "style.css", "/foxglove.html": "foxglove.html", "/foxglove-client.js": "foxglove-client.js"} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != path {
 				http.NotFound(w, r)
@@ -526,7 +535,7 @@ func (g *gateway) handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		endpoint, _ := url.Parse(g.cfg.wtURL)
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' "+endpoint.Scheme+"://"+endpoint.Host+"; object-src 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' "+endpoint.Scheme+"://"+endpoint.Host+"; object-src 'none'; frame-ancestors 'none'")
 		mux.ServeHTTP(w, r)
 	})
 }

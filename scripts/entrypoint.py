@@ -1,6 +1,7 @@
 """Prepare the arm's recording directory, then run the service as an unprivileged user."""
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -23,6 +24,16 @@ if os.getuid() == 0:
     os.chown(runtime, 10001, 10001)
 os.chdir(runtime)
 os.environ["HOME"] = str(runtime)
+# Only the policy worker needs the GPU group. An unprovisioned image
+# continues to offer the simulator, teleoperation and recording.
+python = records / 'smolvla/gpu/bin/python'
+if os.getuid() == 0 and python.is_file() and Path('/dev/nvmap').exists():
+    endpoint = str(runtime / 'policy.sock')
+    subprocess.Popen(['/usr/bin/setpriv', '--reuid=10001', '--regid=10001',
+                      '--groups', str(os.stat('/dev/nvmap').st_gid), '--no-new-privs',
+                      str(python), '-I', str(app/'scripts/gem_worker.py'), endpoint],
+                     env={**os.environ, 'OPENBLAS_NUM_THREADS':'1', 'OMP_NUM_THREADS':'2'})
+    os.environ['GEM_SOCKET'] = endpoint
 command = ["/usr/local/bin/dora", "run", "dataflow.yml"]
 if os.getuid() == 0:
     command = ["/usr/bin/setpriv", "--reuid=10001", "--regid=10001",

@@ -15,7 +15,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertFalse(s.snapshot()['healthy'])
 
     def test_snapshot_preserves_actual_joint_observations(self):
-        s=Store('boot','revision');s.update('joint_states',{'position':[.1]*6})
+        s=Store('boot','revision');s.update('joint_states',{'position':[.1]*8})
         value=s.snapshot()
         value['observations']['joint_states']['position'][0]=100
         self.assertEqual(s.snapshot()['observations']['joint_states']['position'][0],.1)

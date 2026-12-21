@@ -20,7 +20,7 @@ import (
 	"github.com/quic-go/webtransport-go"
 )
 
-// Opt-in test against the actual Dora container. It uses the explicitly labelled
+// Opt-in test against the actual Dora graph. It uses the explicitly labelled
 // local UDP leg; it does not pretend this is native EdgeWire or a browser test.
 func TestDoraLoopOverWebTransport(t *testing.T) {
 	address := os.Getenv("DORA_TEST_UDP")
@@ -95,7 +95,8 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 	}
 	fragments := map[int]map[int][]byte{}
 	var route map[string]any
-	var latestFeedback map[string]any
+	var latestFeedback, scene map[string]any
+	var home []any
 	read := func(wait time.Duration) map[string]any {
 		sub, done := context.WithTimeout(ctx, wait)
 		defer done()
@@ -132,6 +133,8 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 				if state["runtime"] != "dora" || arm["simulated"] != true {
 					t.Fatal("Expected a Dora simulator")
 				}
+				scene = arm["scene"].(map[string]any)
+				home = arm["home"].([]any)
 				confirmedSimulator = true
 			}
 			if v["type"] == "feedback" {
@@ -174,7 +177,9 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 	if !claimed {
 		t.Fatal("no operator lease")
 	}
-	positions := []float64{.08, .45, .75, -.4, 0, .04}
+	positions := append([]any(nil), home...)
+	target := home[0].(float64) + .08
+	positions[0] = target
 	starts := map[int]time.Time{}
 	var samples []float64
 	feedbackCount := 0
@@ -209,7 +214,7 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 			samples = append(samples, float64(time.Since(start))/float64(time.Millisecond))
 			delete(starts, seq)
 		}
-		if feedback["positions"].([]any)[0].(float64) > .06 {
+		if feedback["positions"].([]any)[0].(float64) > target-.01 {
 			appliedPosition = true
 		}
 	}
@@ -222,7 +227,7 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 			for time.Now().Before(limit) {
 				if !time.Now().Before(nextSend) && latestFeedback != nil {
 					values := append([]any(nil), latestFeedback["positions"].([]any)...)
-					values[5] = gap
+					values[len(values)-1] = gap
 					sequence++
 					v := map[string]any{"type": "target", "sequence": sequence, "positions": values, "enabled": true,
 						"freshness_token": token, "cartesian": point != nil, "tool_pitch": 3.0}
@@ -243,7 +248,7 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 					continue
 				}
 				q := latestFeedback["positions"].([]any)
-				gapError := q[5].(float64) - gap
+				gapError := q[len(q)-1].(float64) - gap
 				distance := 0.0
 				if point != nil {
 					for i, value := range latestFeedback["tool"].([]any) {
@@ -257,17 +262,20 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 			}
 			t.Fatal("QUIC pick-and-place target timed out", point, latestFeedback)
 		}
+		approach := scene["approach_height"].(float64)
+		lift := scene["lift_height"].(float64)
+		drop := scene["drop_zone"].([]any)
 		phase(nil, .06)
 		ball := latestFeedback["ball"].(map[string]any)["p"].([]any)
 		x, y := ball[0].(float64), ball[1].(float64)
-		phase([]float64{x, y, .18}, .06)
+		phase([]float64{x, y, approach}, .06)
 		phase([]float64{x, y, .026}, .06)
 		phase(nil, .035)
 		if latestFeedback["ball"].(map[string]any)["held"] != true {
 			t.Fatal("ball not grasped over QUIC")
 		}
-		phase([]float64{x, y, .24}, .035)
-		phase([]float64{.55, .38, .24}, .035)
+		phase([]float64{x, y, lift}, .035)
+		phase([]float64{drop[0].(float64), drop[1].(float64), lift}, .035)
 		phase(nil, .06)
 		limit := time.Now().Add(time.Second)
 		for latestFeedback["ball"].(map[string]any)["placed"] != true && time.Now().Before(limit) {
@@ -277,7 +285,7 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 			t.Fatal("ball not placed over QUIC", latestFeedback)
 		}
 		// Leave the customer demo ready for another pickup after validation.
-		phase([]float64{x, y, .18}, .06)
+		phase([]float64{x, y, approach}, .06)
 		sequence++
 		send(map[string]any{"type": "target", "sequence": sequence, "positions": latestFeedback["positions"], "enabled": false, "reset_scene": true, "freshness_token": token})
 		limit = time.Now().Add(time.Second)
@@ -314,7 +322,7 @@ func TestDoraLoopOverWebTransport(t *testing.T) {
 		t.Fatalf("insufficient applied feedback: %d samples, moved=%v", len(samples), appliedPosition)
 	}
 	sort.Float64s(samples)
-	report := map[string]any{"scope": "Local Go WebTransport client -> gateway -> UDP -> actual Dora container; no EdgeWire/WAN/browser measurement",
+	report := map[string]any{"scope": "Local Go WebTransport client -> gateway -> UDP -> actual Dora graph; no EdgeWire/WAN/browser measurement",
 		"commands": sampleCommands, "total_commands": sequence - 2, "pick_place": os.Getenv("DORA_PICK_PLACE") == "1", "matched": len(samples), "median_ms": samples[len(samples)/2], "p95_ms": samples[int(float64(len(samples))*.95)],
 		"feedback_hz": float64(feedbackCount) / 5, "measured_motion": appliedPosition, "stop_latched": stopped}
 	if credential != "" {

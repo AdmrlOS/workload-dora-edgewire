@@ -1,0 +1,19 @@
+GEM model credits
+
+GEM © 2026 Joseph Clinton • https://joeclinton.me/gem/
+The arm, wrist bracket and stand use GEM's assembled URDF/OBJ materials
+and printable mount parts, adapted under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+https://joeclinton.me/gem/assets/urdf/GEM/urdf/GEM.urdf
+https://github.com/Joeclinton1/gem/releases
+
+PincOpen by Pollen Robotics • https://pollen-robotics.github.io/PincOpen/
+The gripper remains under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+https://github.com/pollen-robotics/PincOpen
+
+For this simulator the meshes were transformed into local joint frames,
+simplified, smoothed and quantized. The fingers and linkage were separated
+and reposed for animation. Each adapted asset retains its respective terms.
+The optical centres and stand placement are simulation estimates.
+See scripts/build_gem_mesh.py for the conversion and print comparisons.

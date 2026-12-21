@@ -1,7 +1,7 @@
 """Read-only Foxglove WebSocket v1 server for the simulated Dora arm.
 
 Subscribers receive the latest observations sampled at up to 30 Hz. The 3D
-drawing uses only joint positions and ball state reported by the Dora plant.
+drawing follows the reported joints and active tabletop scene.
 """
 import asyncio
 import json
@@ -12,7 +12,8 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-from .model import kinematics
+from .blocks import BLOCK_RGB
+from .model import GEOMETRY, joint_frames, transform
 from .telemetry import TOPICS
 
 PROTOCOL = 'foxglove.websocket.v1'
@@ -25,53 +26,102 @@ def vector(x, y, z):
     return dict(x=x, y=y, z=z)
 
 
-def rotation(yaw, pitch=0.0, roll=0.0):
-    # Same Z-Y-Z joint axes as the simulated arm.
-    return dict(x=math.sin(pitch / 2) * math.sin((roll - yaw) / 2),
-                y=math.sin(pitch / 2) * math.cos((yaw - roll) / 2),
-                z=math.cos(pitch / 2) * math.sin((yaw + roll) / 2),
-                w=math.cos(pitch / 2) * math.cos((yaw + roll) / 2))
-
-
-def primitive(position, size, color, orientation=None):
-    return dict(pose=dict(position=vector(*position), orientation=orientation or rotation(0)),
+def primitive(position, size, color, orientation=(0., 0., 0., 1.)):
+    return dict(pose=dict(position=vector(*position), orientation=dict(zip('xyzw', orientation))),
                 size=vector(*size), color=dict(zip('rgba', (*color, 1))))
+
+
+def cylinder(start, end, diameter, color):
+    """Rotate the primitive's Z axis onto the line between its two ends."""
+    x, y, z = (b-a for a, b in zip(start, end))
+    length = math.hypot(x, y, z)
+    norm = math.hypot(x, y, length+z)
+    orientation = (-y/norm, x/norm, 0., (length+z)/norm) if norm > 1e-10 else (1., 0., 0., 0.)
+    center = [(a+b)/2 for a, b in zip(start, end)]
+    return dict(primitive(center, (diameter, diameter, length), color, orientation),
+                bottom_scale=1, top_scale=1)
+
+
+def packing_tray(arm, blocks):
+    """Trace the measured slot centres and cube positions, including held cubes."""
+    cubes = arm['cubes']
+    slots = blocks['slots']
+    occupied = {item['slot'] for item in blocks['items'] if item['slot'] is not None}
+    xs, ys = zip(*slots)
+    centre = ((min(xs)+max(xs))/2, (min(ys)+max(ys))/2, .0002)
+    cubes.append(primitive(centre, (max(xs)-min(xs)+.056, max(ys)-min(ys)+.056, .0004),
+                           (.18, .23, .30)))
+    for i, (x, y) in enumerate(slots):
+        rim = (.23, .73, .49) if i in occupied else (.48, .59, .72)
+        cubes.append(primitive((x, y, .0007), (.042, .042, .0006), rim))
+        cubes.append(primitive((x, y, .0012), (.036, .036, .0004), (.22, .27, .34)))
+        arm['texts'].append(dict(
+            pose=dict(position=vector(x, y-.033, .006), orientation=dict(x=0, y=0, z=0, w=1)),
+            billboard=True, font_size=.011, scale_invariant=False,
+            color=dict(r=.92, g=.95, b=1., a=1.), text=str(i+1)))
+    for item in blocks['items']:
+        rgb = [v/255 for v in BLOCK_RGB[item['color']]]
+        cubes.append(primitive(item['p'], [blocks['size']]*3, rgb))
 
 
 def scene_update(state, stamp):
     feedback = state['observations']['arm/feedback']
     joints = feedback['positions']
-    ball = feedback['ball']
     sec, nsec = divmod(stamp, 1_000_000_000)
     arm = dict(timestamp=dict(sec=sec, nsec=nsec), frame_id='base_link', id='arm-and-tray',
                lifetime=dict(sec=0, nsec=0), frame_locked=True, metadata=[],
                arrows=[], cubes=[], spheres=[], cylinders=[], lines=[], triangles=[], texts=[], models=[])
-    silver, dark = (.76, .82, .84), (.18, .23, .37)
-    arm['cubes'].append(primitive((0, 0, -.013), (1.7, 1.7, .02), (.075, .095, .19)))
-    x, y, z = state['arm']['scene']['drop_zone']
-    arm['cubes'].append(primitive((x, y, z + .003), (.24, .24, .004),
-                                  (.23, .65, .43) if ball['placed'] else (.13, .32, .93)))
-    arm['spheres'].append(primitive(ball['p'], [2 * ball['r']] * 3, (.957, .482, .145)))
-    points = kinematics(joints)
-    yaw, pitch = joints[0], 0.0
-    for i, (start, end) in enumerate(zip([(0., 0., 0.)] + points[:-1], points)):
-        if i:
-            pitch += joints[i]
-        diameter = [.22, .086, .086, .07][i]
-        center = [(a + b) / 2 for a, b in zip(start, end)]
-        link = primitive(center, (diameter, diameter, math.dist(start, end)),
-                         silver, rotation(yaw, pitch))
-        arm['cylinders'].append(dict(link, bottom_scale=1, top_scale=1))
-        arm['spheres'].append(primitive(end, (.116, .116, .116), dark))
-    wrist = points[-1]
-    roll = joints[4]
-    tool_axis = [math.sin(pitch)*math.cos(yaw), math.sin(pitch)*math.sin(yaw), math.cos(pitch)]
-    gap_axis = [math.cos(yaw)*math.cos(pitch)*math.cos(roll) - math.sin(yaw)*math.sin(roll),
-                math.sin(yaw)*math.cos(pitch)*math.cos(roll) + math.cos(yaw)*math.sin(roll),
-                -math.sin(pitch)*math.cos(roll)]
+    white, dark, silver = (.94, .925, .875), (.11, .13, .16), (.67, .72, .76)
+    cubes, cylinders = arm['cubes'], arm['cylinders']
+    cubes.append(primitive((.12, .10, -.01), (.8, .75, .02), (.075, .095, .19)))
+    if feedback.get('blocks') is not None:
+        packing_tray(arm, feedback['blocks'])
+    else:
+        ball = feedback['ball']
+        scene = state['arm']['scene']
+        x, y, z = scene['drop_zone']
+        size = 2 * scene['drop_radius']
+        cubes.append(primitive((x, y, z+.002), (size, size, .004),
+                               (.23, .65, .43) if ball['placed'] else (.13, .32, .93)))
+        arm['spheres'].append(primitive(ball['p'], [2 * ball['r']] * 3, (.957, .482, .145)))
+
+    frames = joint_frames(joints)
+    # The printed foot seats the 30 mm extrusion 78 mm above the bench.
+    tube, y = GEOMETRY['tube_length'], .005965
+    top = (0., y, frames[0][0][2])
+    cubes.append(primitive((0., y, .008), (.10, .09, .016), dark))
+    cubes.append(primitive((0., y, .053), (.046, .046, .074), white))
+    cubes.append(primitive((0., y, .078+tube/2), (.03, .03, tube), silver))
+    cubes.append(primitive((0., y, top[2]-.040), (.046, .044, .10), white))
+    start = top
+    for i, (frame, axis) in enumerate(zip(frames, GEOMETRY['axes'])):
+        end, _ = frame
+        cylinders.append(cylinder(start, end, .036 if i < 5 else .028, white))
+        # Show the axis of each actuator, including the two axial twists.
+        ends = [transform(frame, [sign*.023*a for a in axis]) for sign in (-1, 1)]
+        cylinders.append(cylinder(*ends, .046 if i < 5 else .038, dark))
+        start = end
+
+    wrist = frames[-1]
+    tx, _, tz = GEOMETRY['tool_offset']
+    cubes.append(primitive(transform(wrist, (tx, 0, -.035)), (.04, .085, .065), white, wrist[1]))
     for side in (-1, 1):
-        center = [p + .10*t + side*(joints[5]/2 + .015)*g for p, t, g in zip(wrist, tool_axis, gap_axis)]
-        arm['cubes'].append(primitive(center, (.018, .025, .14), silver, rotation(yaw, pitch, roll)))
+        y = side*(joints[-1]/2+.006)
+        cubes.append(primitive(transform(wrist, (tx, y, (tz-.05)/2)), (.02, .012, .09), white, wrist[1]))
+        cubes.append(primitive(transform(wrist, (tx, y, tz)), (.023, .012, .03), dark, wrist[1]))
+
+    # Reuse the optical centres from the dashboard. Each barrel ends at
+    # the lens, with the remainder of the housing behind the optical plane.
+    for name, camera in GEOMETRY['cameras'].items():
+        eye, axis = camera['eye'], camera['forward']
+        rear = [p - .02 * d / math.hypot(*axis) for p, d in zip(eye, axis)]
+        if name == 'wrist':
+            rear, eye = transform(wrist, rear), transform(wrist, eye)
+            start = wrist[0]
+        else:
+            start = [*rear[:2], 0.]
+        cylinders.append(cylinder(start, rear, .01, silver))
+        cylinders.append(cylinder(rear, eye, .03, dark))
     return dict(deletions=[], entities=[arm])
 
 
@@ -81,13 +131,17 @@ def schema_fields():
     strings = dict(type='array', items=text)
     def fields(**props):
         return dict(type='object', properties=props)
+    cube = fields(id=integer, color=text, p=numbers, held=boolean, slot={'type': ['integer', 'null']})
+    blocks = fields(revision=integer, ack=integer, error={'type': ['string', 'null']},
+                    miss_pending=boolean, size=number, slots=dict(type='array', items=numbers),
+                    items=dict(type='array', items=cube))
     return {
         'arm/recording': fields(mode=text, samples=integer, duration_ms=integer, loop=integer, position_ms=integer),
         'joint_states': fields(name=strings, position=numbers, velocity=numbers),
         'arm/feedback': fields(positions=numbers, velocities=numbers, tool=numbers, session_id=text,
                                applied_sequence=integer, tick=integer, source_tick=integer, replayed=boolean, mode=text, stop_latched=boolean,
-                               workspace_limited=boolean,
-                               ball=fields(p=numbers, r=number, held=boolean, placed=boolean, reset=integer),
+                               workspace_limited=boolean, blocks=blocks,
+                               ball=fields(p=numbers, r=number, held=boolean, placed=boolean, reset=integer, randomized=boolean),
                                pipeline={'type': ['object', 'null'], 'properties': {
                                    'bridge_to_controller_ms': number, 'controller_to_driver_ms': number,
                                    'device_processing_ms': number}}),

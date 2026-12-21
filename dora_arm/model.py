@@ -1,17 +1,48 @@
-"""Joint limits, kinematics and bounded-rate servo model. No browser simulation."""
+"""GEM follower simulation. Joint-space limits and rates are not motor calibration."""
 import math
 
+
+def revolute(name, label, low, high, speed):
+    return dict(name=name, label=label, unit='rad', lower=math.radians(low),
+                upper=math.radians(high), speed=speed)
+
+
 JOINTS = [
-    dict(name='base_yaw', label='Base', unit='rad', lower=-2.8, upper=2.8, speed=2.8, home=-0.17985349979247825),
-    dict(name='shoulder', label='Shoulder', unit='rad', lower=-0.5, upper=1.5, speed=2.2, home=0.6759054058747921),
-    dict(name='elbow', label='Elbow', unit='rad', lower=-1.6, upper=1.6, speed=2.8, home=1.1086378600338302),
-    dict(name='wrist_pitch', label='Wrist pitch', unit='rad', lower=-1.5, upper=1.5, speed=3.5, home=1.2154567340913776),
-    dict(name='wrist_roll', label='Wrist roll', unit='rad', lower=-2.8, upper=2.8, speed=4.0, home=0.0),
-    dict(name='gripper', label='Gripper', unit='m', lower=0.0, upper=0.06, speed=0.12, home=0.06),
+    revolute('shoulder_pitch', 'Shoulder pitch', -135, 180, 2.2),
+    revolute('shoulder_roll', 'Shoulder roll', -135, 35, 2.2),
+    revolute('upper_arm_roll', 'Upper arm twist', -90, 90, 2.8),
+    revolute('elbow_pitch', 'Elbow', -121, 121, 2.8),
+    revolute('forearm_roll', 'Forearm twist', -90, 90, 3.5),
+    revolute('wrist_pitch', 'Wrist pitch', -80, 80, 3.5),
+    revolute('wrist_roll', 'Wrist roll', -80, 80, 4.0),
+    dict(name='gripper', label='PincOpen', unit='m', lower=0.0, upper=0.06, speed=0.12),
 ]
-HOME = [j['home'] for j in JOINTS]
-GEOMETRY = dict(base_height=0.22, links=[0.44, 0.36, 0.16])
+# GEM follower joint origins, in metres in the preceding link frame. The
+# shoulder mount is raised above the bench and faces +X in this demo.
+# Shorter 30 mm square post. The tube is the only resized component.
+TUBE_LENGTH = .315
+SHOULDER_HEIGHT = .160648 + TUBE_LENGTH
+GEOMETRY = dict(
+    tube_length=TUBE_LENGTH,
+    offsets=[[0, .0295, SHOULDER_HEIGHT], [.0318, .07013, 0], [-.03105, 0, -.1345],
+             [.000325, -.03342, -.088087], [0, .03355, -.1345],
+             [0, .0187, -.0472], [.0187, -.0187, -.050539]],
+    axes=[[0, -1, 0], [-1, 0, 0], [0, 0, 1], [0, 1, 0],
+          [0, 0, 1], [0, -1, 0], [-1, 0, 0]],
+    tool_offset=[-.0119, 0, -.127],  # estimated centre between the PincOpen pads
+    # Optical centres in metres. J7 moves with the PincOpen. The second U20
+    # sits on a fixed bench stand so the shoulder does not obscure the tray.
+    cameras={
+        'wrist': dict(frame='joint_7', eye=[.086, 0, -.011],
+                      forward=[-.5, 0, -.8660254], up=[.8660254, 0, -.5],
+                      width=1280, height=720, hfov_deg=102),
+        'head': dict(frame='base_link', eye=[.545, -.30, .46],
+                     forward=[-.435, .4, -.22], up=[0, 0, 1],
+                     width=1920, height=1080, hfov_deg=102),
+    },
+)
 PERIOD = 0.005
+JOINT_FLOOR, TIP_FLOOR = .045, .024
 
 
 def clamp(value, low, high):
@@ -19,8 +50,8 @@ def clamp(value, low, high):
 
 
 def validate_positions(values):
-    if not isinstance(values, (list, tuple)) or len(values) != 6:
-        raise ValueError('exactly six joint positions are required')
+    if not isinstance(values, (list, tuple)) or len(values) != len(JOINTS):
+        raise ValueError('GEM requires seven joint angles and one gripper gap')
     for value, joint in zip(values, JOINTS):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError('joint positions must be finite numbers')
@@ -29,48 +60,101 @@ def validate_positions(values):
     return list(map(float, values))
 
 
+def rotate_local(quat, axis, angle):
+    """Compose a local joint rotation with a world orientation (x, y, z, w)."""
+    x, y, z, w = quat
+    s, c = math.sin(angle/2), math.cos(angle/2)
+    i, j, k = (a*s for a in axis)
+    return (w*i+x*c+y*k-z*j, w*j+y*c+z*i-x*k, w*k+z*c+x*j-y*i, w*c-x*i-y*j-z*k)
+
+
+def transform(frame, offset):
+    """World coordinates of a local point. Uses v + 2 q_xyz × (q_xyz × v + w v)."""
+    origin, (x, y, z, w) = frame
+    a, b, c = offset
+    i, j, k = y*c-z*b+w*a, z*a-x*c+w*b, x*b-y*a+w*c
+    return [origin[0]+a+2*(y*k-z*j), origin[1]+b+2*(z*i-x*k), origin[2]+c+2*(x*j-y*i)]
+
+
+def joint_frames(q):
+    frame = ([0, 0, 0], (0, 0, 0, 1))
+    frames = []
+    for d, axis, angle in zip(GEOMETRY['offsets'], GEOMETRY['axes'], q[:-1], strict=True):
+        frame = transform(frame, d), rotate_local(frame[1], axis, angle)
+        frames.append(frame)
+    return frames
+
+
 def kinematics(q):
-    x, z, angle = 0.0, GEOMETRY['base_height'], 0.0
-    points = [[0.0, 0.0, z]]
-    for length, pitch in zip(GEOMETRY['links'], q[1:4]):
-        angle += pitch
-        x += length * math.sin(angle)
-        z += length * math.cos(angle)
-        points.append([x*math.cos(q[0]), x*math.sin(q[0]), z])
-    return points
+    return [p for p, _ in joint_frames(q)]
+
+
+def grasp_point(wrist):
+    return transform(wrist, GEOMETRY['tool_offset'])
 
 
 def tool_tip(q):
-    point = kinematics(q)[-1]
-    pitch = sum(q[1:4])
-    return [point[0]+0.15*math.sin(pitch)*math.cos(q[0]),
-            point[1]+0.15*math.sin(pitch)*math.sin(q[0]),
-            point[2]+0.15*math.cos(pitch)]
+    return grasp_point(joint_frames(q)[-1])
 
 
 def inverse_kinematics(target, seed, pitch=3.0):
-    """Analytic tool-position IK at a requested pitch, with bounded joint solutions."""
-    if (not isinstance(target,(list,tuple)) or len(target)!=3 or
-        any(type(v) not in (int,float) or not math.isfinite(v) for v in target) or
-        type(pitch) not in (int,float) or not math.isfinite(pitch) or not -3.6 <= pitch <= 4.6):
+    """Elbow-forward, zero-twist branch for the tray. Preserve the gripper gap.
+
+    With J3 and J5 neutral, J2 to J6 is a two-link chain in a tilted plane.
+    Solve the elbow by the cosine rule, then find the two shoulder angles.
+    Iterate only to compensate the short off-axis J6/J7 wrist. Manual joint
+    commands retain all seven independent axes.
+    """
+    if (not isinstance(target, (list, tuple)) or len(target) != 3 or
+        any(type(v) not in (int, float) or not math.isfinite(v) for v in target) or
+        type(pitch) not in (int, float) or not math.isfinite(pitch) or not -3.6 <= pitch <= 4.6):
         raise ValueError('Tool target and pitch must be finite coordinates')
-    x,y,z = target
-    if z < 0.024 or z > 1.4 or math.hypot(x,y) > 1.2:
+    if target[2] < TIP_FLOOR or max(map(abs, target)) > 1.4:
         raise ValueError('Tool target is outside the demo workspace')
-    yaw = math.atan2(y,x) if math.hypot(x,y)>0.001 else seed[0]
-    r = math.hypot(x,y)-(GEOMETRY['links'][2]+0.15)*math.sin(pitch)
-    h = z-GEOMETRY['base_height']-(GEOMETRY['links'][2]+0.15)*math.cos(pitch)
-    a,b = GEOMETRY['links'][:2]
-    cosine = (r*r+h*h-a*a-b*b)/(2*a*b)
-    if abs(cosine)>1.0000001: raise ValueError('Tool target is out of reach')
-    candidates=[]
-    for elbow in (math.acos(clamp(cosine,-1,1)),-math.acos(clamp(cosine,-1,1))):
-        shoulder = math.atan2(r,h)-math.atan2(b*math.sin(elbow),a+b*math.cos(elbow))
-        q=[yaw,shoulder,elbow,pitch-shoulder-elbow,seed[4],seed[5]]
-        if all(j['lower'] <= v <= j['upper'] for v,j in zip(q,JOINTS)) and all(p[2]>=0.08 for p in kinematics(q)[1:]):
-            candidates.append(q)
-    if not candidates: raise ValueError('Tool target exceeds joint or floor limits')
-    return min(candidates,key=lambda q:sum((a-b)**2 for a,b in zip(q,seed)))
+    base, shoulder, upper, elbow, lower, wrist, hand = GEOMETRY['offsets']
+    tx, _, tz = GEOMETRY['tool_offset']
+    a, b = -upper[2]-elbow[2], -lower[2]-wrist[2]
+    dx, dy = shoulder[0]+upper[0]+elbow[0], elbow[1]+lower[1]+wrist[1]
+    theta = math.pi-pitch  # pitch pi aims straight down
+    reach, lean = 0., 0.
+    for _ in range(16):
+        # Aim the tool along [sin(theta), 0, -cos(theta)] in the bench frame.
+        sr, cr = math.sin(reach), math.cos(reach)
+        sl, cl = math.sin(lean), math.cos(lean)
+        bend = math.atan2(math.sin(reach-theta), cl*math.cos(reach-theta))
+        sb, cb = math.sin(bend), math.cos(bend)
+        u = (hand[0]+tx)*cb + hand[2]*sb
+        v = hand[1]
+        w = -(hand[0]+tx)*sb + hand[2]*cb
+        x = target[0]-base[0]+tz*math.sin(theta) - (cr*u + sr*(sl*v-cl*w))
+        y = target[1]-base[1]-shoulder[1] - (cl*v+sl*w)
+        z = target[2]-base[2]-tz*math.cos(theta) - (sr*u - cr*(sl*v-cl*w))
+        cosine = (x*x+y*y+z*z-dy*dy-a*a-dx*dx-b*b)/(2*b*math.hypot(a, dx))
+        # Intermediate iterations may overestimate the required reach.
+        flex = math.acos(clamp(cosine, -1, 1))-math.atan2(dx, a)
+        length = a+b*math.cos(flex)
+        new_lean = math.atan2(dy, length)-math.asin(clamp(y/math.hypot(dy, length), -1, 1))
+        new_reach = math.atan2(x, -z)-math.atan2(dx-b*math.sin(flex),
+                            math.sin(new_lean)*dy+math.cos(new_lean)*length)
+        if abs(reach-new_reach)+abs(lean-new_lean) < 1e-10:
+            break
+        reach, lean = new_reach, new_lean
+
+    bend = math.atan2(math.sin(reach-theta), math.cos(lean)*math.cos(reach-theta))
+    roll = math.asin(-math.sin(lean)*math.cos(reach-theta))
+    q = [reach, lean, 0., flex, 0., flex-bend, roll, seed[-1]]
+    frames = joint_frames(q)
+    if (any(not j['lower'] <= v <= j['upper'] for v, j in zip(q, JOINTS)) or
+        min(p[2] for p, _ in frames) < JOINT_FLOOR or math.dist(grasp_point(frames[-1]), target) > 1e-6):
+        raise ValueError('Tool target exceeds joint or floor limits')
+    return q
+
+
+# Start directly over the pickup position at a known reachable pose.
+HOME_TOOL = [.15, .025, .11]
+HOME = inverse_kinematics(HOME_TOOL, [0.] * 7 + [JOINTS[-1]['upper']])
+for joint, value in zip(JOINTS, HOME):
+    joint['home'] = value
 
 
 class ArmController:
@@ -90,7 +174,7 @@ class ArmController:
         accepted = dict(command, controller_processed_monotonic_s=now)
         if command.get('cartesian') and command['enabled'] and not self.stop_latched and not command['stop']:
             seed = self.positions[:]
-            seed[5] = command['positions'][5]
+            seed[-1] = command['positions'][-1]
             accepted['positions'] = inverse_kinematics(command['tool_target'], seed, command['tool_pitch'])
         if command['stop']:
             self.stop_latched = True
@@ -101,7 +185,7 @@ class ArmController:
 
     def servo(self, now):
         cmd = self.command
-        mode, velocity = 'holding', [0.0]*6
+        mode, velocity = 'holding', [0.0]*len(JOINTS)
         if self.stop_latched:
             mode = 'stop_latched'
         elif now-self.feedback_at > 0.2:
@@ -111,12 +195,19 @@ class ArmController:
         elif cmd and cmd['enabled']:
             for i, joint in enumerate(JOINTS):
                 error = cmd['positions'][i]-self.positions[i]
-                if abs(error) > (0.0005 if i == 5 else 0.003):
+                if abs(error) > (0.0005 if joint['unit'] == 'm' else 0.003):
                     velocity[i] = clamp(error*12.0, -joint['speed'], joint['speed'])
             mode = 'moving' if any(velocity) else 'at_target'
-        deadline = min(cmd['valid_until_monotonic_s'], now+0.12) if any(velocity) else now+0.12
+        scene_ready = bool(cmd and not cmd['enabled'] and mode == 'holding'
+                           and now < cmd['valid_until_monotonic_s'])
+        reset_scene = scene_ready and bool(cmd.get('reset_scene'))
+        block_action = cmd.get('block_action') if scene_ready else None
+        deadline = now+0.12
+        if any(velocity) or reset_scene or block_action:
+            deadline = min(deadline, cmd['valid_until_monotonic_s'])
         return dict(session_id=cmd['session_id'] if cmd else '', sequence=cmd['sequence'] if cmd else 0,
-                    reset_scene=bool(cmd and cmd.get('reset_scene') and not cmd['enabled']),
+                    block_action=block_action, block_id=cmd.get('block_id') if block_action else None,
+                    reset_scene=reset_scene, random_ball=bool(reset_scene and cmd.get('random_ball')),
                     velocities=velocity, valid_until_monotonic_s=deadline,
                     stop_latched=self.stop_latched, mode=mode,
                     bridge_received_monotonic_s=cmd.get('bridge_received_monotonic_s',0.0) if cmd else 0.0,
@@ -125,16 +216,19 @@ class ArmController:
 
 class ArmPlant:
     def __init__(self):
-        self.positions, self.velocities = HOME[:], [0.0]*6
+        self.positions, self.velocities = HOME[:], [0.0]*len(JOINTS)
         self.tick, self.workspace_limited = 0, False
 
     def step(self, servo, now, dt=PERIOD):
-        velocity = servo['velocities'] if servo and now < servo['valid_until_monotonic_s'] and not servo['stop_latched'] else [0.0]*6
+        velocity = servo['velocities'] if servo and now < servo['valid_until_monotonic_s'] and not servo['stop_latched'] else [0.0]*len(JOINTS)
+        if len(velocity) != len(JOINTS):
+            velocity = [0.0]*len(JOINTS)
         velocity = [clamp(v, -j['speed'], j['speed']) if math.isfinite(v) else 0.0 for v,j in zip(velocity,JOINTS)]
         candidate = [clamp(q+v*min(dt,0.04),j['lower'],j['upper']) for q,v,j in zip(self.positions,velocity,JOINTS)]
-        self.workspace_limited = any(p[2] < 0.08 for p in kinematics(candidate)[1:]) or tool_tip(candidate)[2] < 0.024
+        frames = joint_frames(candidate)
+        self.workspace_limited = min(p[2] for p, _ in frames) < JOINT_FLOOR or grasp_point(frames[-1])[2] < TIP_FLOOR
         if self.workspace_limited:
-            velocity = [0.0]*6
+            velocity = [0.0]*len(JOINTS)
         else:
             self.positions = candidate
         self.velocities = velocity

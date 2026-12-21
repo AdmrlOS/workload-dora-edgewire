@@ -6,6 +6,7 @@
 !dora_arm/*.py
 !scripts/
 !scripts/entrypoint.py
+!scripts/policy_demo.py
 !www/
 !www/**
 !foxglove/
@@ -17,3 +18,12 @@
 !NOTICE
 !licenses/
 !licenses/*
+!scripts/gem_reach.py
+!scripts/gem_act.py
+!scripts/gem_setup.py
+!scripts/gem_worker.py
+!scripts/gem_xvla.py
+!scripts/gem_xvla_setup.py
+!models/
+!models/gem-act/
+!models/gem-act/ball.npz

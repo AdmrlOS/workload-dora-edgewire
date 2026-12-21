@@ -44,7 +44,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         frame=await ws.receive_json()
         await ws.send_json({'type':'claim'})
         while (await ws.receive_json())['type']!='claimed':pass
-        await ws.send_json(dict(type='target',sequence=1,positions=[0,.45,.75,-.4,0,.04],enabled=True,
+        await ws.send_json(dict(type='target',sequence=1,positions=[.7,.2,0,.9,0,.3,0,.04],enabled=True,
             freshness_token=frame['freshness_token']))
         while (response:=await ws.receive_json())['type']!='accepted':pass
         self.assertTrue(self.gate.latest()['enabled'])
@@ -63,9 +63,9 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
     async def test_feedback_notification_returns_latest_driver_state(self):
         ws=await self.client.ws_connect('/ws',headers={'Origin':self.origin})
         await ws.receive_json()
-        self.store.update('arm/feedback',{'applied_sequence':9,'positions':[.2]*6})
+        self.store.update('arm/feedback',{'applied_sequence':9,'positions':[.2]*8})
         self.signal.set()
         while (frame:=await ws.receive_json())['type']!='feedback':pass
         self.assertEqual(frame['feedback']['applied_sequence'],9)
-        self.assertEqual(frame['feedback']['positions'],[.2]*6)
+        self.assertEqual(frame['feedback']['positions'],[.2]*8)
         await ws.close()

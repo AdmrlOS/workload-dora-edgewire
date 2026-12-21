@@ -53,6 +53,6 @@ class GateTests(unittest.TestCase):
         self.assertTrue(self.gate.status('b')['owned'])
 
     def test_out_of_range_boolean_and_nonfinite_targets_fail(self):
-        for bad in ([100]*6,[True]*6,[float('inf')]*6):
+        for bad in ([0]*6,[100]*8,[True]*8,[float('inf')]*8):
             data=self.data();data['positions']=bad
             with self.assertRaises(ValueError): self.gate.submit('a',data,10.4)

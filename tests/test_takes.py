@@ -1,16 +1,33 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from dora_arm.model import HOME
 from dora_arm.takes import Takes
 
 
 def measurement(tick, now):
-    return dict(monotonic_s=now, feedback=dict(tick=tick, session_id="operator", applied_sequence=5),
+    return dict(monotonic_s=now, feedback=dict(positions=HOME, tick=tick, session_id="operator", applied_sequence=5),
                 controller_status=dict(session_id="operator", sequence=5))
 
 
 class TakesTests(unittest.TestCase):
+    def test_legacy_recording_cannot_replay_with_gem_geometry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "take.jsonl"
+            old = measurement(0, 1.)
+            old["feedback"]["positions"] = [0.] * 6
+            path.write_text(json.dumps(old))
+            with self.assertLogs(level="WARNING"):
+                takes = Takes(path)
+            takes.request(dict(capture="replay", request_id="1"), 2.)
+            frame = takes.observe(measurement(1, 2.1))
+            self.assertEqual(frame["recording"]["mode"], "idle")
+            self.assertEqual(frame["recording"]["samples"], 0)
+            self.assertEqual(frame["feedback"]["positions"], HOME)
+            self.assertEqual(json.loads(path.read_text()), old)
+
     def test_completed_take_survives_interrupted_replacement_and_loops(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "take.jsonl"

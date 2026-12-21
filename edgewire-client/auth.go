@@ -87,7 +87,7 @@ func newLocalAuth(c config) (*localAuth, error) {
 }
 
 // Delegate credential access to the operator's CLI. The gateway receives only
-// short-lived grants for each of the two services on the configured device.
+// short-lived grants for the allowed services on the configured device.
 func (a *localAuth) cliCommand(ctx context.Context, cli string, args ...string) *exec.Cmd {
 	args = append(args, "--api", a.cfg.api, "--org", a.cfg.org, "--no-login")
 	return exec.CommandContext(ctx, cli, args...)
@@ -336,7 +336,7 @@ func (a *localAuth) credential(ctx context.Context) (*authCredential, error) {
 	return a.credentialFor(ctx, a.cfg.service)
 }
 func (a *localAuth) credentialFor(ctx context.Context, service string) (*authCredential, error) {
-	if service != a.cfg.service && service != "foxglove" {
+	if service != a.cfg.service && service != "foxglove" && service != "arm" {
 		return nil, errors.New("Unsupported demo service")
 	}
 	a.mu.Lock()

@@ -107,6 +107,9 @@ class DatagramService(asyncio.DatagramProtocol):
             signal.clear()
             frame = self.store.feedback_snapshot()
             if frame['feedback']:
+                # Cubes travel in the 10 Hz state snapshots. The 200 Hz
+                # datagram must stay within a single packet on every path.
+                frame['feedback'].pop('blocks', None)
                 # JSON floats at six decimal places retain sub-millimetre resolution
                 # and leave room below the conservative 1000-byte datagram budget.
                 def rounded(value):

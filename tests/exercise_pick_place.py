@@ -8,16 +8,20 @@ import time
 from aiohttp import ClientSession
 
 
-async def exercise(url):
-    latest={};token=None;session=None;sequence=0;frames=0;error=None
+async def exercise(url, *, prepare_only=False):
+    latest={};scene={};token=None;session=None;sequence=0;frames=0;error=None
     async with ClientSession() as client:
         async with client.ws_connect(url.rstrip('/')+'/ws',headers={'Origin':url.rstrip('/')}) as ws:
             async def read():
-                nonlocal latest,token,session,frames,error
+                nonlocal latest,scene,token,session,frames,error
                 async for message in ws:
                     value=json.loads(message.data)
                     if value['type']=='state':
                         token=value['freshness_token'];session=value['session_id']
+                        if value['state']['arm'].get('simulated') is not True:
+                            error = 'A simulated arm is required'
+                            return
+                        scene=value['state']['arm']['scene']
                         latest=value['state']['observations'].get('arm/feedback',latest)
                     elif value['type']=='feedback':latest=value['feedback'];frames+=1
                     elif value['type']=='error':error=value['message']
@@ -32,7 +36,7 @@ async def exercise(url):
             async def command(enabled=True,point=None,gap=None,**flags):
                 nonlocal sequence
                 sequence+=1;positions=latest['positions'][:]
-                if gap is not None:positions[5]=gap
+                if gap is not None:positions[-1]=gap
                 await ws.send_json(dict(type='target',sequence=sequence,positions=positions,enabled=enabled,
                     cartesian=point is not None,tool_target=point or [0,0,0],tool_pitch=3.0,
                     freshness_token=token,**flags))
@@ -41,19 +45,28 @@ async def exercise(url):
                 while time.monotonic()<until:
                     if error:raise AssertionError(error)
                     await command(point=point,gap=gap)
-                    if (point is None or math.dist(latest['tool'],point)<.012) and (gap is None or abs(latest['positions'][5]-gap)<.0015):
+                    if (point is None or math.dist(latest['tool'],point)<.012) and (gap is None or abs(latest['positions'][-1]-gap)<.0015):
                         await command(enabled=False);return
                     await asyncio.sleep(.02)
                 raise AssertionError('Dora arm did not reach target: '+str(latest))
             try:
                 await wait(lambda:token and latest.get('ball'))
                 await ws.send_json(dict(type='claim'));await asyncio.sleep(.1)
+                # Select the ball explicitly, including when the driver boots
+                # into the packing demo or another trial left an object held.
+                if prepare_only or latest.get('blocks') or latest['ball']['held'] or latest['ball']['placed']:
+                    await command(enabled=False,reset_scene=True)
+                    await wait(lambda:latest.get('session_id')==session and
+                                latest['ball']['reset']==sequence and not latest.get('blocks'))
+                if prepare_only:
+                    await ws.send_json(dict(type='release'))
+                    return
                 await move(gap=.06)
                 ball=latest['ball']['p'][:]
-                await move([ball[0],ball[1],.18]);await move([ball[0],ball[1],.026])
+                await move([*ball[:2],scene['approach_height']]);await move([*ball[:2],.026])
                 await move(gap=.035);await wait(lambda:latest['ball']['held'])
-                await move([ball[0],ball[1],.24]);assert latest['ball']['p'][2]>.22
-                await move([.55,.38,.24]);assert latest['ball']['held']
+                await move([*ball[:2],scene['lift_height']]);assert latest['ball']['p'][2]>scene['lift_height']-.02
+                await move([*scene['drop_zone'][:2],scene['lift_height']]);assert latest['ball']['held']
                 await move(gap=.06);await wait(lambda:latest['ball']['placed'],4)
                 result=dict(status='passed',scope='Actual Dora controller and simulated driver through HTTP/WebSocket',
                     final_ball=latest['ball'],received_fast_feedback=frames,

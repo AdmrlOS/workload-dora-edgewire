@@ -1,9 +1,12 @@
 """Apply servo targets and publish the simulated driver's measurements."""
 
+from collections import deque
+import os
 import time
 
 from dora import Node
 
+from dora_arm.blocks import BlockWorld
 from dora_arm.messages import publish, read
 from dora_arm.model import ArmPlant, tool_tip
 from dora_arm.physics import BALL_RADIUS, BallWorld
@@ -14,8 +17,17 @@ class Simulator:
         self.arm = ArmPlant()
         self.ball = BallWorld()
         self.last_step = time.monotonic()
-        self.applied_key = self.reset_key = None
+        self.blocks = None
+        self.revision = 0
+        # At 200 Hz this covers the whole freshness window even if every
+        # tick is a distinct action and an earlier servo is repeated.
+        self.scene_keys = deque(maxlen=128)
+        self.applied_key = None
         self.applied_at = 0.0
+
+    def shuffle(self, sequence):
+        self.revision += 1
+        self.blocks = BlockWorld(sequence, self.revision)
 
     def step(self, servo, now):
         dt = max(0.0, now - self.last_step)
@@ -25,10 +37,19 @@ class Simulator:
         key = (servo["session_id"], servo["sequence"])
         if key != self.applied_key:
             self.applied_key, self.applied_at = key, now
-        if live and servo["reset_scene"] and key != self.reset_key:
-            self.ball.reset(servo["sequence"])
-            self.reset_key = key
-        self.ball.step(self.arm.positions, dt)
+        action = servo.get("block_action")
+        if (live and servo["mode"] == "holding" and not servo["stop_latched"]
+                and (servo["reset_scene"] or action) and key not in self.scene_keys):
+            self.scene_keys.append(key)
+            if action == "shuffle":
+                self.shuffle(servo["sequence"])
+            elif action == "ball" or servo["reset_scene"]:
+                self.blocks = None
+                self.ball.reset(servo["sequence"], randomize=servo.get("random_ball", False))
+            elif self.blocks and action in ("miss", "nudge"):
+                self.blocks.fault(action, servo["sequence"], servo.get("block_id"))
+        world = self.blocks if self.blocks else self.ball
+        world.step(self.arm.positions, dt)
 
         received = servo["bridge_received_monotonic_s"]
         processed = servo["controller_processed_monotonic_s"]
@@ -55,12 +76,14 @@ class Simulator:
                 "stop_latched": servo["stop_latched"],
                 "workspace_limited": self.arm.workspace_limited,
                 "pipeline": pipeline,
+                **({"blocks": self.blocks.sample()} if self.blocks else {}),
                 "ball": {
                     "p": self.ball.position,
                     "r": BALL_RADIUS,
                     "held": self.ball.grasped,
                     "placed": self.ball.placed,
                     "reset": self.ball.reset_sequence,
+                    "randomized": self.ball.randomized,
                 },
             },
             "ball_velocity": self.ball.velocity,
@@ -74,6 +97,8 @@ class Simulator:
 def main():
     node = Node()
     simulator = Simulator()
+    if os.environ.get("GEM_INITIAL_SCENE") == "blocks":
+        simulator.shuffle(0)
     for event in node:
         if event["type"] == "STOP":
             return

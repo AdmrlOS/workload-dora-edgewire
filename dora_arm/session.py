@@ -2,13 +2,13 @@
 import math
 import secrets
 import re
-import time
 from collections import deque
 
 
 class ControlSession:
-    def __init__(self, store, gate, on_command=None, on_metrics=None, clock=time.monotonic, captures=None):
-        self.store, self.gate, self.clock = store, gate, clock
+    def __init__(self, store, gate, on_command=None, on_metrics=None, clock=None, captures=None):
+        # Freshness tokens and their gate must share a monotonic time base.
+        self.store, self.gate, self.clock = store, gate, gate.clock if clock is None else clock
         self.captures = captures
         self.on_command, self.on_metrics = on_command, on_metrics
         self.id, self.challenges = secrets.token_urlsafe(20), deque(maxlen=16)
@@ -29,11 +29,17 @@ class ControlSession:
     def handle(self, data):
         if not isinstance(data, dict): raise ValueError('Object expected')
         kind = data.get('type')
+        if kind == 'gem_stop':
+            if hasattr(self.store, 'stop_skill'):
+                self.store.stop_skill(data.get('run_id'))
+            return None
         if kind == 'ping':
             nonce = data.get('nonce')
             if type(nonce) is not int or not 0 <= nonce < 2**53: raise ValueError('Invalid echo nonce')
             return dict(type='pong', nonce=nonce)
         if kind == 'claim':
+            if (getattr(self.store, 'gem', {}).get('active') and not self.gate.status(self.id)['owned']):
+                raise ValueError('Stop the active simulator task before taking control')
             self.gate.claim(self.id, take_idle=data.get('take_idle') is True)
             self.sequence += 1
             return dict(type='claimed', session_id=self.id, session_sequence=self.sequence)
@@ -51,6 +57,8 @@ class ControlSession:
                 state = self.store.snapshot()
                 if not self.captures or state.get('runtime') != 'dora' or not state['arm']['simulated']:
                     raise ValueError('The Dora simulator recorder is unavailable')
+                if action == 'replay' and state.get('gem', {}).get('active'):
+                    raise ValueError('Stop the active simulator task before replay')
                 token = data.get('freshness_token')
                 if not any(value == token and expiry > self.clock() for value, expiry in self.challenges):
                     raise ValueError('Recording request expired; try again')
@@ -59,7 +67,7 @@ class ControlSession:
                 return dict(type='error', request_id=request_id, message=str(error))
             return dict(type='recording_ack', request_id=request_id, action=action)
         if kind == 'target':
-            if self.captures and self.captures.blocks_motion and (data.get('enabled') or data.get('reset_scene')):
+            if self.captures and self.captures.blocks_motion and (data.get('enabled') or data.get('reset_scene') or data.get('block_action')):
                 raise ValueError('Stop replay before moving the arm')
             if not self.store.snapshot()['healthy']: raise ValueError('Dora feedback is not healthy')
             token = data.get('freshness_token')

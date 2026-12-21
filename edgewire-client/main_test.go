@@ -42,6 +42,30 @@ func TestConnectionFailurePreservesDiagnosisWithoutLeakingSecrets(t *testing.T) 
 	}
 }
 
+func TestServiceRefusalDuringRestartIsRetryable(t *testing.T) {
+	g := &gateway{cfg: config{origin: "http://127.0.0.1:18110", service: "arm-realtime"}, slots: make(chan struct{}, 1)}
+	for _, tc := range []struct {
+		code, status int
+		want         string
+	}{
+		{http.StatusConflict, http.StatusServiceUnavailable, "workload health and recent restarts"},
+		{http.StatusNotFound, http.StatusUnprocessableEntity, "not configured on the workload"},
+	} {
+		g.dial = func(context.Context, string) (link, error) {
+			return nil, &edgewire.Error{Kind: "service_not_configured", Code: tc.code, Reason: "admrl_ew_secret"}
+		}
+		r := httptest.NewRequest("POST", "/session", strings.NewReader(`{"credential":"admrl_ew_test"}`))
+		r.Header.Set("Origin", g.cfg.origin)
+		w := httptest.NewRecorder()
+		g.setup(w, r)
+		body := w.Body.String()
+		if w.Code != tc.status || !strings.Contains(body, tc.want) || !strings.Contains(body, fmt.Sprintf("[service_not_configured, code %d]", tc.code)) ||
+			strings.Contains(body, "admrl_ew_") || len(g.slots) != 0 {
+			t.Fatalf("upstream %d: status=%d slots=%d body=%q", tc.code, w.Code, len(g.slots), body)
+		}
+	}
+}
+
 func TestFailedArmConnectionReportsPathPolicyAndReleasesSlot(t *testing.T) {
 	g := &gateway{cfg: config{origin: "http://127.0.0.1:18110"}, slots: make(chan struct{}, 1)}
 	g.dial = func(context.Context, string) (link, error) {
@@ -226,7 +250,7 @@ func TestDevelopmentCredentialNeverAppliesOutsideLoopbackMode(t *testing.T) {
 
 func TestEmbeddedFrontendWorksWithoutAnAssetDirectory(t *testing.T) {
 	g := &gateway{cfg: config{wtURL: "https://127.0.0.1:18111/wt"}}
-	for _, path := range []string{"/", "/app.js", "/datagram-transport.js", "/arm-gl.js", "/style.css", "/foxglove.html", "/foxglove-layout.json", "/dora-logo.svg", "/dora-logo.svg"} {
+	for _, path := range []string{"/", "/app.js", "/datagram-transport.js", "/arm-gl.js", "/gem.bin", "/gem-credits.txt", "/cameras.js", "/style.css", "/foxglove.html", "/foxglove-layout.json", "/dora-logo.svg", "/dora-logo.svg"} {
 		response := httptest.NewRecorder()
 		g.handler().ServeHTTP(response, httptest.NewRequest("GET", path, nil))
 		if response.Code != 200 || response.Body.Len() == 0 {

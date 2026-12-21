@@ -3,23 +3,57 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/dora_arm'))
-from dora_arm.model import ArmController,ArmPlant,HOME,JOINTS,PERIOD,kinematics,validate_positions
+from dora_arm.model import ArmController,ArmPlant,HOME,JOINTS,PERIOD,kinematics,validate_positions,tool_tip,inverse_kinematics
 
 
 def command(sequence=1,**changes):
-    return dict(session_id='operator',sequence=sequence,positions=[.7,*HOME[1:]],enabled=True,
+    return dict(session_id='operator',sequence=sequence,positions=[HOME[0]+.2,*HOME[1:]],enabled=True,
                 stop=False,reset_stop=False,valid_until_monotonic_s=10.35,**changes)
 
 
 class ArmTests(unittest.TestCase):
     def test_rejects_nonfinite_wrong_size_and_outside_limits(self):
-        for q in ([],[0]*5,[float('nan')]*6,[True]*6,[50]*6):
+        for q in ([],[0]*6,[0]*7,[float('nan')]*8,[True]*8,[50]*8):
             with self.assertRaises(ValueError): validate_positions(q)
 
-    def test_forward_kinematics_matches_vertical_arm(self):
-        tip=kinematics([0]*6)[-1]
-        self.assertAlmostEqual(tip[0],0)
-        self.assertAlmostEqual(tip[2],1.18)
+    def test_forward_kinematics_matches_hanging_arm(self):
+        # All origins add directly at zero. This pose extends beneath the
+        # demo bench, so it is a kinematic reference and not the home pose.
+        zero = [0.]*8
+        frames = kinematics(zero)
+        self.assertEqual(len(frames), 7)
+        self.assertLess(math.dist(frames[0], [0., .0295, .475648]), 1e-10)
+        self.assertLess(math.dist(frames[-1], [.019775, .09976, .020822]), 1e-10)
+        self.assertLess(math.dist(tool_tip(zero), [.007875, .09976, -.106178]), 1e-10)
+
+    def test_twists_affect_only_downstream_links_and_gap_preserves_center(self):
+        for i in (2, 4):
+            q = HOME[:]
+            q[i] = .6
+            self.assertEqual(kinematics(q)[:i+1], kinematics(HOME)[:i+1])
+            self.assertGreater(math.dist(tool_tip(q), tool_tip(HOME)), .02)
+        q = HOME[:]
+        q[-1] = 0
+        self.assertEqual(tool_tip(q), tool_tip(HOME))
+
+    def test_ik_maintains_tool_direction_and_gripper_gap(self):
+        seed = [*HOME[:-1], .035]
+        point = [.125, .215, .090]
+        for pitch in (2.95, 3., math.pi):
+            q = inverse_kinematics(point, seed, pitch)
+            self.assertEqual((q[2], q[4], q[-1]), (0., 0., .035))
+            self.assertLess(math.dist(tool_tip(q), point), 1e-8)
+            # The palm's local -Z axis aims at the bench.
+            from dora_arm.model import joint_frames, transform
+            frame = joint_frames(q)[-1]
+            axis = [v-o for v, o in zip(transform(frame, [0, 0, -1]), frame[0])]
+            self.assertLess(math.dist(axis, [math.sin(pitch), 0., math.cos(pitch)]), 1e-9)
+
+    def test_partial_velocity_frame_cannot_truncate_joints(self):
+        p = ArmPlant()
+        p.step(dict(velocities=[1.]*6, valid_until_monotonic_s=10.1, stop_latched=False), 10)
+        self.assertEqual(p.positions, HOME)
+        self.assertEqual(p.velocities, [0.]*8)
 
     def test_deadman_and_feedback_timeout_stop_velocities(self):
         c=ArmController();c.feedback_at=10
@@ -50,7 +84,7 @@ class ArmTests(unittest.TestCase):
 
     def test_driver_has_independent_deadline_and_rate_limits(self):
         p=ArmPlant()
-        servo=dict(velocities=[100]*6,valid_until_monotonic_s=10.1,stop_latched=False)
+        servo=dict(velocities=[100]*8,valid_until_monotonic_s=10.1,stop_latched=False)
         p.step(servo,10)
         for q,h,j in zip(p.positions,HOME,JOINTS): self.assertLessEqual(abs(q-h),j['speed']*PERIOD+1e-10)
         q=p.positions[:];p.step(servo,11)
