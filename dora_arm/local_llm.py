@@ -10,10 +10,12 @@ import time
 import aiohttp
 
 MODEL = 'Qwen3 4B · Q4_K_M'
-CONTEXT = 2048
+CONTEXT = 1024
 MAX_OUTPUT = 24
 CU13_LIB = Path('/data/dora-arm/smolvla/gpu/lib/python3.13/site-packages/nvidia/cu13/lib')
 NVIDIA_LIB = Path('/run/admiral/nvidia/lib')
+ADMIRAL_SHIM_LIB = Path('/run/admrl/cuda-shim/lib')
+ADMIRAL_PRELOAD_LIBS = ('libadmrl_cuda.so', 'libadmrl_blas.so')
 GPU_RUNTIME_ENV_KEYS = (
     'LD_PRELOAD',
     'ADMRL_GPURT_SOCKET',
@@ -146,7 +148,7 @@ def server_command(server, weights, sock, use_gpu):
     args = [str(server), '-m', str(weights), '--host', sock,
             '-ngl', '99' if use_gpu else '0']
     if use_gpu:
-        args.extend(['-fa', 'on'])
+        args.extend(['-fa', 'on', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0'])
     args.extend([
         '-t', '3', '-tb', '3', '--poll', '0', '--poll-batch', '0', '-np', '1',
         '-c', str(CONTEXT),
@@ -157,7 +159,7 @@ def server_command(server, weights, sock, use_gpu):
     return args
 
 
-def server_env(home, use_gpu, base_env=None):
+def server_env(home, use_gpu, base_env=None, shim_dir=ADMIRAL_SHIM_LIB):
     """Build a minimal subprocess env without leaking tokens or secrets."""
     source = os.environ if base_env is None else base_env
     env = {'HOME': home, 'PATH': '/usr/local/bin:/usr/bin:/bin', 'HF_HUB_OFFLINE': '1'}
@@ -172,6 +174,13 @@ def server_env(home, use_gpu, base_env=None):
             val = source.get(key)
             if val:
                 env[key] = val
+        # dora-rs strips LD_PRELOAD when spawning dataflow nodes. Restore the
+        # host-injected Admiral Runtime preload libs only when Admiral Runtime
+        # is active (ADMRL_GPURT_SOCKET present; absent under gpuRuntime: cuda).
+        if 'LD_PRELOAD' not in env and env.get('ADMRL_GPURT_SOCKET'):
+            preload = [str(shim_dir / name) for name in ADMIRAL_PRELOAD_LIBS if (shim_dir / name).is_file()]
+            if preload:
+                env['LD_PRELOAD'] = ':'.join(preload)
     return env
 
 

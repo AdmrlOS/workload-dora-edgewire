@@ -1,7 +1,8 @@
-"""On-device speech-to-text (Whisper CUDA/CPU) and neural text-to-speech (Piper)."""
+"""On-device speech-to-text (Whisper CUDA/CPU) and persistent neural text-to-speech (Piper)."""
 import asyncio
 import base64
 from contextlib import suppress
+import json
 import os
 from pathlib import Path
 import re
@@ -17,8 +18,12 @@ MAX_WAV_BYTES = 512 * 1024
 MAX_WAV_B64 = 720 * 1024
 MAX_TTS_WAV_BYTES = 720 * 1024
 MAX_SPEAK_CHARS = 200
-STT_MODEL_NAME = 'Whisper small.en'
+STT_MODEL_NAME = 'Whisper base.en'
 TTS_VOICE_NAME = 'Piper lessac'
+WHISPER_DOMAIN_PROMPT = (
+    'Pack, add, set, swap, replace, remove, undo, empty, observe, restore, '
+    'tray, package, bench, slot, red, blue, green, yellow, block, blocks.'
+)
 
 _CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]+')
 _ARTIFACT_RE = re.compile(r'(?:\[[^\]]{1,24}\]|\((?:music|applause|silence|inaudible|laughter|blank audio)\))', re.I)
@@ -73,22 +78,34 @@ def whisper_command(server, weights, port, use_gpu):
         '-t', '3',
         '-l', 'en',
         '--no-timestamps',
+        '-nf',
+        '--prompt', WHISPER_DOMAIN_PROMPT,
+        '--carry-initial-prompt',
     ]
-    if not use_gpu:
+    if use_gpu:
+        args.append('-fa')
+    else:
         args.append('--no-gpu')
     return args
+
+
+def piper_command(binary, model):
+    return [str(binary), '--model', str(model), '--json-input']
 
 
 class LocalVoice:
     def __init__(self, state):
         self.parent_state = state
         self.whisper_server = Path(os.getenv('GEM_WHISPER_SERVER', '/usr/local/bin/whisper-server')).resolve()
-        self.whisper_weights = Path(os.getenv('GEM_WHISPER_MODEL', '/opt/llm/whisper-small.en-q5_1.bin')).resolve()
+        self.whisper_weights = Path(os.getenv('GEM_WHISPER_MODEL', '/opt/llm/whisper-base.en-q5_1.bin')).resolve()
         self.piper_bin = Path(os.getenv('GEM_PIPER_BIN', '/usr/local/bin/piper')).resolve()
         self.piper_model = Path(os.getenv('GEM_PIPER_MODEL', '/opt/llm/piper/en_US-lessac-medium.onnx')).resolve()
         self.client = None
         self.port = None
         self.use_gpu = False
+        self.piper_proc = None
+        self.piper_dir = None
+        self.tts_seq = 0
         self.stt_lock = asyncio.Lock()
         self.tts_lock = asyncio.Lock()
         disabled = os.getenv('GEM_LLM_MODEL') == '/nonexistent'
@@ -109,8 +126,21 @@ class LocalVoice:
         return self._stt_installed
 
     async def supervise(self):
-        if not self.stt_installed:
+        tasks = []
+        if self.stt_installed:
+            tasks.append(asyncio.create_task(self._supervise_whisper()))
+        if self._tts_installed:
+            tasks.append(asyncio.create_task(self._supervise_piper()))
+        if not tasks:
             return
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _supervise_whisper(self):
         while True:
             try:
                 await self.serve_whisper()
@@ -121,6 +151,59 @@ class LocalVoice:
                 self.port = None
                 self.state.update(stt_available=False, stt_runtime='restarting')
             await asyncio.sleep(5)
+
+    async def _supervise_piper(self):
+        while True:
+            try:
+                await self.serve_piper()
+            except (OSError, TimeoutError):
+                pass
+            finally:
+                self.piper_proc = None
+                self.piper_dir = None
+            await asyncio.sleep(2)
+
+    async def serve_piper(self):
+        piper_lib = str(self.piper_bin.resolve().parent)
+        with tempfile.TemporaryDirectory(prefix='gem-piper-', dir='/tmp') as workdir:
+            env = {
+                'HOME': workdir,
+                'PATH': '/usr/local/bin:/usr/bin:/bin',
+                'LD_LIBRARY_PATH': piper_lib,
+            }
+            proc = await asyncio.create_subprocess_exec(
+                *piper_command(self.piper_bin, self.piper_model),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                env=env,
+            )
+            try:
+                # Warm up the ONNX graph and espeak tables once so live replies are instant.
+                warm_wav = Path(workdir) / 'warmup.wav'
+                req = json.dumps({'text': 'Ready.', 'output_file': str(warm_wav)}) + '\n'
+                proc.stdin.write(req.encode('utf-8'))
+                await proc.stdin.drain()
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=15)
+                with suppress(OSError):
+                    warm_wav.unlink()
+                if not line or proc.returncode is not None:
+                    return
+                self.piper_proc = proc
+                self.piper_dir = Path(workdir)
+                await proc.wait()
+            finally:
+                self.piper_proc = None
+                self.piper_dir = None
+                if proc.returncode is None:
+                    with suppress(ProcessLookupError):
+                        proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), 2)
+                    except TimeoutError:
+                        with suppress(ProcessLookupError):
+                            proc.kill()
+                        await proc.wait()
 
     async def serve_whisper(self):
         use_gpu = gpu_available()
@@ -191,38 +274,66 @@ class LocalVoice:
         if not self._tts_installed:
             raise ValueError('Local voice synthesis is unavailable on this device.')
         async with self.tts_lock:
-            piper_dir = str(self.piper_bin.resolve().parent)
-            env = {
-                'HOME': '/tmp',
-                'PATH': '/usr/local/bin:/usr/bin:/bin',
-                'LD_LIBRARY_PATH': piper_dir,
-            }
             start = time.monotonic()
-            proc = await asyncio.create_subprocess_exec(
-                str(self.piper_bin),
-                '--model', str(self.piper_model),
-                '--output_file', '-',
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=env,
-            )
-            try:
-                stdout, _ = await asyncio.wait_for(
-                    proc.communicate((cleaned + '\n').encode('utf-8')),
-                    timeout=10,
-                )
-            except TimeoutError as exc:
-                with suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
-                raise ValueError('Local speech synthesis timed out.') from exc
-            if proc.returncode != 0 or len(stdout) < 44 or len(stdout) > MAX_TTS_WAV_BYTES:
+            proc = self.piper_proc
+            workdir = self.piper_dir
+            if proc is not None and proc.returncode is None and workdir is not None:
+                self.tts_seq += 1
+                out_path = workdir / f'tts-{self.tts_seq}.wav'
+                try:
+                    req = json.dumps({'text': cleaned, 'output_file': str(out_path)}) + '\n'
+                    proc.stdin.write(req.encode('utf-8'))
+                    await proc.stdin.drain()
+                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
+                    if not line or line.decode('utf-8', errors='replace').strip() != str(out_path):
+                        raise OSError('Piper worker returned unexpected output')
+                    raw = out_path.read_bytes()
+                except (TimeoutError, OSError) as exc:
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    self.piper_proc = None
+                    raise ValueError('Local speech synthesis failed. Please retry.') from exc
+                finally:
+                    with suppress(OSError):
+                        out_path.unlink()
+            else:
+                raw = await self._speak_oneshot(cleaned)
+            if len(raw) < 44 or len(raw) > MAX_TTS_WAV_BYTES:
                 raise ValueError('Local speech synthesis failed.')
             ms = round((time.monotonic() - start) * 1000, 1)
             self.state.update(last_tts_ms=ms)
             return dict(
-                wav=base64.b64encode(stdout).decode('ascii'),
+                wav=base64.b64encode(raw).decode('ascii'),
                 ms=ms,
                 voice=TTS_VOICE_NAME,
             )
+
+    async def _speak_oneshot(self, cleaned):
+        piper_lib = str(self.piper_bin.resolve().parent)
+        env = {
+            'HOME': '/tmp',
+            'PATH': '/usr/local/bin:/usr/bin:/bin',
+            'LD_LIBRARY_PATH': piper_lib,
+        }
+        proc = await asyncio.create_subprocess_exec(
+            str(self.piper_bin),
+            '--model', str(self.piper_model),
+            '--output_file', '-',
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(
+                proc.communicate((cleaned + '\n').encode('utf-8')),
+                timeout=10,
+            )
+        except TimeoutError as exc:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+            raise ValueError('Local speech synthesis timed out.') from exc
+        if proc.returncode != 0:
+            raise ValueError('Local speech synthesis failed.')
+        return stdout

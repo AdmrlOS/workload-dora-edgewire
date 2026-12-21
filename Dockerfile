@@ -2,8 +2,8 @@
 FROM scratch AS language-weights
 ADD --checksum=sha256:3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597 \
     https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf /planner.gguf
-ADD --checksum=sha256:bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30 \
-    https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin /whisper-small.en-q5_1.bin
+ADD --checksum=sha256:4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f \
+    https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin /whisper-base.en-q5_1.bin
 ADD --checksum=sha256:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f \
     https://huggingface.co/rhasspy/piper-voices/resolve/496a42ec36e99a5b544de784a102fbbb35b9967d/en/en_US/lessac/medium/en_US-lessac-medium.onnx /piper/en_US-lessac-medium.onnx
 ADD --checksum=sha256:efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0 \
@@ -119,7 +119,7 @@ COPY --from=llama-build /out/lib/llama/ /usr/local/lib/llama/
 COPY --from=llama-build /out/lib/whisper/ /usr/local/lib/whisper/
 COPY --from=piper-bin /out/piper/ /opt/piper/
 COPY --from=language-weights --chmod=0444 /planner.gguf /opt/llm/qwen3-4b-instruct-q4_k_m.gguf
-COPY --from=language-weights --chmod=0444 /whisper-small.en-q5_1.bin /opt/llm/whisper-small.en-q5_1.bin
+COPY --from=language-weights --chmod=0444 /whisper-base.en-q5_1.bin /opt/llm/whisper-base.en-q5_1.bin
 COPY --from=language-weights --chmod=0444 /piper/ /opt/llm/piper/
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS dora-cli

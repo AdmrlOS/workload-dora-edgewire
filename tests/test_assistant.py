@@ -8,7 +8,7 @@ from dora_arm.assistant import layout
 from dora_arm.datagram import MAX_SNAPSHOT
 from dora_arm.local_llm import LocalModel, completion_stats, decode, prompt, server_command, server_env
 from dora_arm.local_voice import (
-    LocalVoice, clean_transcript, sanitize_speak_text, validate_wav_b64, whisper_command,
+    LocalVoice, clean_transcript, piper_command, sanitize_speak_text, validate_wav_b64, whisper_command,
 )
 from dora_arm.session import ControlSession
 
@@ -50,13 +50,18 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(text.count('<|im_start|>system'), 1)
 
     def test_gpu_command_and_sanitized_env(self):
+        import tempfile
+        from pathlib import Path
         gpu_cmd = server_command('/usr/local/bin/llama-server', '/opt/llm/qwen.gguf', '/tmp/p.sock', True)
         self.assertIn('-ngl', gpu_cmd)
         self.assertEqual(gpu_cmd[gpu_cmd.index('-ngl') + 1], '99')
         self.assertIn('-fa', gpu_cmd)
+        self.assertIn('--cache-type-k', gpu_cmd)
+        self.assertEqual(gpu_cmd[gpu_cmd.index('-c') + 1], '1024')
         cpu_cmd = server_command('/usr/local/bin/llama-server', '/opt/llm/qwen.gguf', '/tmp/p.sock', False)
         self.assertEqual(cpu_cmd[cpu_cmd.index('-ngl') + 1], '0')
         self.assertNotIn('-fa', cpu_cmd)
+        self.assertNotIn('--cache-type-k', cpu_cmd)
 
         base = {
             'LD_LIBRARY_PATH': '/run/admrl/cuda-shim/lib',
@@ -70,6 +75,14 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(gpu_e['ADMRL_GPURT_SOCKET'], base['ADMRL_GPURT_SOCKET'])
         self.assertIn('/run/admrl/cuda-shim/lib', gpu_e['LD_LIBRARY_PATH'])
         self.assertIn('nvidia/cu13/lib', gpu_e['LD_LIBRARY_PATH'])
+        with tempfile.TemporaryDirectory() as td:
+            shim = Path(td)
+            (shim / 'libadmrl_cuda.so').write_bytes(b'')
+            (shim / 'libadmrl_blas.so').write_bytes(b'')
+            restored = server_env('/tmp/h', True, {'ADMRL_GPURT_SOCKET': '/run/admrl/gpurt.sock'}, shim_dir=shim)
+            self.assertEqual(restored['LD_PRELOAD'], f'{shim}/libadmrl_cuda.so:{shim}/libadmrl_blas.so')
+            cuda_only = server_env('/tmp/h', True, {'LD_LIBRARY_PATH': '/run/admiral/nvidia/lib'}, shim_dir=shim)
+            self.assertNotIn('LD_PRELOAD', cuda_only)
         cpu_e = server_env('/tmp/h', False, base)
         self.assertEqual(cpu_e, {'HOME': '/tmp/h', 'PATH': '/usr/local/bin:/usr/bin:/bin', 'HF_HUB_OFFLINE': '1'})
 
@@ -81,14 +94,20 @@ class RequestTests(unittest.TestCase):
                     base64.b64encode(b'NOT_RIFF' + b'\x00' * 40).decode()):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_wav_b64(bad)
-        self.assertEqual(clean_transcript(' [BLANK_AUDIO]  Pack\tred\n [MUSIC] '), 'Pack red')
+        self.assertEqual(clean_transcript(' [BLANK_AUDIO]  Pack\tred\n [MUSIC] (applause) '), 'Pack red')
         self.assertEqual(sanitize_speak_text('  Hello\x00 world!  '), 'Hello world!')
         with self.assertRaises(ValueError):
             sanitize_speak_text('   \x00\n ')
         gpu_w = whisper_command('/usr/local/bin/whisper-server', '/opt/llm/w.bin', 9123, True)
+        self.assertIn('-fa', gpu_w)
+        self.assertIn('-nf', gpu_w)
+        self.assertIn('--prompt', gpu_w)
         self.assertNotIn('--no-gpu', gpu_w)
         cpu_w = whisper_command('/usr/local/bin/whisper-server', '/opt/llm/w.bin', 9123, False)
         self.assertIn('--no-gpu', cpu_w)
+        self.assertNotIn('-fa', cpu_w)
+        pc = piper_command('/usr/local/bin/piper', '/opt/llm/piper/m.onnx')
+        self.assertIn('--json-input', pc)
         v = LocalVoice({})
         self.assertFalse(v.state['stt_available'])
 
