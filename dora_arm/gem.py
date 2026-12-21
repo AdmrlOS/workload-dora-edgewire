@@ -15,6 +15,7 @@ from .physics import DROP_ZONE, APPROACH_HEIGHT, LIFT_HEIGHT, valid_ball_pickup
 from .blocks import SURVEY
 from .fulfilment import Fulfilment
 from .assistant import Assistant
+from .local_voice import LocalVoice
 from .runtime_stats import ResourceSampler
 from .session import ControlSession
 
@@ -63,6 +64,7 @@ class Skill:
             root = Path(os.getenv('GEM_MODEL_ROOT', '/data/dora-arm'))
             self.state['models'] = [k for k in ('act','xvla') if (root/('gem-'+k)/'model.safetensors').is_file()]
         self.assistant = Assistant(self)
+        self.voice = LocalVoice(self.state)
         store.gem = self.state
         store.stop_skill = self.stop
 
@@ -91,7 +93,10 @@ class Skill:
                 self.state.update(await asyncio.to_thread(read_stats))
                 active = self.state['busy'] or self.assistant.state.get('planning')
                 await asyncio.sleep(.25 if active else 1.)
-        tasks = [asyncio.create_task(self.assistant.model.supervise())]
+        tasks = [
+            asyncio.create_task(self.assistant.model.supervise()),
+            asyncio.create_task(self.voice.supervise()),
+        ]
         if self.socket or sys.platform == 'linux':
             tasks.append(asyncio.create_task(sample()))
         try:
@@ -233,6 +238,10 @@ class Skill:
             return dict(ok=True)
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
             return await self.assistant.dispatch(data)
+        if op == 'transcribe':
+            return await self.voice.transcribe(data.get('wav'))
+        if op == 'speak':
+            return await self.voice.speak(data.get('text'))
         if op == 'fault':
             return await self.fulfilment.dispatch(data)
         if not self.socket or not Path(self.socket).is_socket():

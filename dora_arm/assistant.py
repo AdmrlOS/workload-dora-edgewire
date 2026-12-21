@@ -55,7 +55,7 @@ class Assistant:
             return known, 'Local rules'
         context = [row['reply'] for row in self.state['history'] if row['status'] in ('complete', 'paused')]
         intent = await self.model.infer(text, tray, self.previous, context)
-        source = 'Qwen3 1.7B'
+        source = 'Qwen3 4B'
         try:
             result = goals.apply(intent, tray, self.previous)
         except ValueError:

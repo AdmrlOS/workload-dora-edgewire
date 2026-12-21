@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	gemRequestLimit  = 1 << 20
-	gemResponseLimit = 32 << 10
+	gemRequestLimit        = 1 << 20
+	gemResponseHeaderLimit = 32 << 10
+	gemResponseLimit       = 1 << 20
 )
 
 // The image pair goes over a dedicated reliable stream, leaving the deadline
@@ -113,7 +114,7 @@ func (g *gateway) gem(w http.ResponseWriter, r *http.Request) {
 			}
 			return conn, nil
 		},
-		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: gemResponseLimit,
+		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: gemResponseHeaderLimit,
 	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {

@@ -10,7 +10,7 @@ permissions:
 jobs:
   image:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       IMAGE: ghcr.io/admrlos/workload-dora-edgewire:sha-${{ github.sha }}
     steps:

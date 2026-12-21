@@ -7,6 +7,9 @@ from unittest.mock import AsyncMock, MagicMock
 from dora_arm.assistant import layout
 from dora_arm.datagram import MAX_SNAPSHOT
 from dora_arm.local_llm import LocalModel, completion_stats, decode, prompt, server_command, server_env
+from dora_arm.local_voice import (
+    LocalVoice, clean_transcript, sanitize_speak_text, validate_wav_b64, whisper_command,
+)
 from dora_arm.session import ControlSession
 
 import test_fulfilment as harness
@@ -69,6 +72,25 @@ class RequestTests(unittest.TestCase):
         self.assertIn('nvidia/cu13/lib', gpu_e['LD_LIBRARY_PATH'])
         cpu_e = server_env('/tmp/h', False, base)
         self.assertEqual(cpu_e, {'HOME': '/tmp/h', 'PATH': '/usr/local/bin:/usr/bin:/bin', 'HF_HUB_OFFLINE': '1'})
+
+    def test_voice_validation_and_commands(self):
+        import base64
+        wav = b'RIFF' + (40).to_bytes(4, 'little') + b'WAVE' + b'\x00' * 36
+        self.assertEqual(validate_wav_b64(base64.b64encode(wav).decode()), wav)
+        for bad in ('', None, 'not-base64!!!', base64.b64encode(b'short').decode(),
+                    base64.b64encode(b'NOT_RIFF' + b'\x00' * 40).decode()):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_wav_b64(bad)
+        self.assertEqual(clean_transcript(' [BLANK_AUDIO]  Pack\tred\n [MUSIC] '), 'Pack red')
+        self.assertEqual(sanitize_speak_text('  Hello\x00 world!  '), 'Hello world!')
+        with self.assertRaises(ValueError):
+            sanitize_speak_text('   \x00\n ')
+        gpu_w = whisper_command('/usr/local/bin/whisper-server', '/opt/llm/w.bin', 9123, True)
+        self.assertNotIn('--no-gpu', gpu_w)
+        cpu_w = whisper_command('/usr/local/bin/whisper-server', '/opt/llm/w.bin', 9123, False)
+        self.assertIn('--no-gpu', cpu_w)
+        v = LocalVoice({})
+        self.assertFalse(v.state['stt_available'])
 
 
 class AssistantTests(unittest.IsolatedAsyncioTestCase):

@@ -9,7 +9,7 @@ import time
 
 import aiohttp
 
-MODEL = 'Qwen3 1.7B · Q4_K_M'
+MODEL = 'Qwen3 4B · Q4_K_M'
 CONTEXT = 2048
 MAX_OUTPUT = 24
 CU13_LIB = Path('/data/dora-arm/smolvla/gpu/lib/python3.13/site-packages/nvidia/cu13/lib')
@@ -80,7 +80,7 @@ def prompt(instruction, tray, previous, history):
                       ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
     request = json.dumps(instruction, ensure_ascii=False).replace('<', r'\u003c')
     return ('<|im_start|>system\n'+SYSTEM+'<|im_end|>\n<|im_start|>user\nContext: '+data+
-            '\nRequest: '+request+' =><|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n')
+            '\nRequest: '+request+' =><|im_end|>\n<|im_start|>assistant\n')
 
 
 def decode(output):
@@ -179,7 +179,7 @@ class LocalModel:
     def __init__(self, state):
         self.state = state
         self.server = Path(os.getenv('GEM_LLM_SERVER', '/usr/local/bin/llama-server')).resolve()
-        self.weights = Path(os.getenv('GEM_LLM_MODEL', '/opt/llm/qwen3-1.7b-q4_k_m.gguf')).resolve()
+        self.weights = Path(os.getenv('GEM_LLM_MODEL', '/opt/llm/qwen3-4b-instruct-q4_k_m.gguf')).resolve()
         self.client = None
         self.state.update(model=MODEL, available=False, runtime='starting' if self.installed else 'rules only')
 

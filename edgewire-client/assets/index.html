@@ -17,6 +17,7 @@
     </div>
     <div class="order-entry">
       <input id="order-text" aria-describedby="order-stock plan-title" maxlength="512" required autocomplete="off" placeholder="Describe a task or ask about the tray" value="Pack two red and one blue.">
+      <button type="button" id="voice-btn" title="Speak a command locally using on-device Whisper STT" aria-pressed="false" hidden>Mic</button>
       <button type="submit" id="plan-order" class="primary" disabled>Run →</button>
     </div>
     <div class="order-options">
@@ -25,6 +26,7 @@
       <button type="button" id="undo-order">Undo</button>
       <button type="button" id="observe-tray">Observe</button>
       <label id="llm-option" title="Ask the local language model even when the built-in planner understands the request."><input type="checkbox" id="force-llm"> Always use LLM</label>
+      <label id="voice-speak-option" title="Speak the assistant's reply aloud using local Piper TTS." hidden><input type="checkbox" id="voice-speak"> Speak replies</label>
       <button type="button" id="ask-plan" title="Optional cloud plan. Sends only the instruction text to Google." hidden>Ask Gemini ↗</button>
     </div>
     <div class="planner-response" role="status">
@@ -78,6 +80,8 @@
           <div><dt>Qwen calls this scene</dt><dd id="stat-calls">—</dd></div>
           <div><dt>Vision processor</dt><dd id="stat-processor">—</dd></div>
           <div><dt>Verified moves</dt><dd id="stat-moves">—</dd></div>
+          <div><dt>Voice STT</dt><dd id="stat-stt">—</dd></div>
+          <div><dt>Voice TTS</dt><dd id="stat-tts">—</dd></div>
         </dl>
       </div>
       <div>

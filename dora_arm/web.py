@@ -17,7 +17,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
         response = await handler(request)
         if not response.prepared:
             response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
-                'Content-Security-Policy':"default-src 'self'; img-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"})
+                'Content-Security-Policy':"default-src 'self'; img-src 'self' http://127.0.0.1:* http://localhost:*; media-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"})
         return response
 
     app = web.Application(client_max_size=16384, middlewares=[headers])

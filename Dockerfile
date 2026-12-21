@@ -1,7 +1,28 @@
-# Pin the model separately so a dashboard edit never invalidates the weights.
+# Pin the models separately so a dashboard edit never invalidates the weights.
 FROM scratch AS language-weights
-ADD --checksum=sha256:b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897 \
-    https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf /planner.gguf
+ADD --checksum=sha256:3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597 \
+    https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf /planner.gguf
+ADD --checksum=sha256:bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30 \
+    https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin /whisper-small.en-q5_1.bin
+ADD --checksum=sha256:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f \
+    https://huggingface.co/rhasspy/piper-voices/resolve/496a42ec36e99a5b544de784a102fbbb35b9967d/en/en_US/lessac/medium/en_US-lessac-medium.onnx /piper/en_US-lessac-medium.onnx
+ADD --checksum=sha256:efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0 \
+    https://huggingface.co/rhasspy/piper-voices/resolve/496a42ec36e99a5b544de784a102fbbb35b9967d/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json /piper/en_US-lessac-medium.onnx.json
+
+FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS piper-bin
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN case "$TARGETARCH" in \
+        arm64) arch=aarch64; digest=fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb ;; \
+        amd64) arch=x86_64; digest=a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992 ;; \
+        *) exit 1 ;; \
+    esac \
+    && curl -fsSL --retry 3 "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_${arch}.tar.gz" -o /tmp/piper.tar.gz \
+    && echo "$digest  /tmp/piper.tar.gz" | sha256sum -c - \
+    && mkdir -p /out \
+    && tar -xzf /tmp/piper.tar.gz -C /out \
+    && rm -f /tmp/piper.tar.gz
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS llama-build
 ARG TARGETARCH
@@ -53,20 +74,53 @@ RUN if [ "$TARGETARCH" = arm64 ]; then \
       cp -a build/bin/llama-server build/bin/lib*.so* /out/lib/llama/; \
       find /out/lib/llama -maxdepth 1 -type f -exec strip --strip-unneeded {} +; \
       /out/lib/llama/llama-server --version; \
+      mkdir -p /src-whisper && curl -fsSL --retry 3 'https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/96ec4d9823e9d0211944172da35f9f29134af990' -o /tmp/whisper.tar.gz \
+      && echo '4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7  /tmp/whisper.tar.gz' | sha256sum -c - \
+      && tar xzf /tmp/whisper.tar.gz -C /src-whisper --strip-components=1 && rm -f /tmp/whisper.tar.gz; \
+      cmake -S /src-whisper -B /src-whisper/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON \
+        -DCUDAToolkit_ROOT=/opt/cuda -DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc \
+        -DCMAKE_CUDA_ARCHITECTURES=87 \
+        -DCMAKE_CUDA_FLAGS="-I/opt/cuda/include -I/opt/cuda/include/cccl" \
+        -DCMAKE_CXX_FLAGS="-I/opt/cuda/include -I/opt/cuda/include/cccl" \
+        -DCMAKE_INSTALL_RPATH='$ORIGIN:/data/dora-arm/smolvla/gpu/lib/python3.13/site-packages/nvidia/cu13/lib:/run/admiral/nvidia/lib:/run/admrl/cuda-shim/lib' \
+        -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+        -DCMAKE_EXE_LINKER_FLAGS="-L/opt/cuda/lib" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-L/opt/cuda/lib" \
+        -DGGML_CUDA=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_SERVER=ON; \
+      cmake --build /src-whisper/build --target whisper-server ggml-cpu ggml-cuda -j"$(nproc)"; \
+      mkdir -p /out/lib/whisper; \
+      cp -a /src-whisper/build/bin/whisper-server /src-whisper/build/bin/lib*.so* /src-whisper/build/src/libwhisper.so* /src-whisper/build/ggml/src/libggml*.so* /out/lib/whisper/ 2>/dev/null || true; \
+      find /out/lib/whisper -maxdepth 1 -type f -exec strip --strip-unneeded {} +; \
+      /out/lib/whisper/whisper-server --help >/dev/null; \
     else \
       cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
         -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_OPENSSL=OFF \
         -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON; \
       cmake --build build --target llama-server -j"$(nproc)"; \
-      mkdir -p /out/lib/llama; \
+      mkdir -p /out/lib/llama /out/lib/whisper; \
       install -Dm755 build/bin/llama-server /out/lib/llama/llama-server; \
       strip /out/lib/llama/llama-server; \
       /out/lib/llama/llama-server --version; \
+      mkdir -p /src-whisper && curl -fsSL --retry 3 'https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/96ec4d9823e9d0211944172da35f9f29134af990' -o /tmp/whisper.tar.gz \
+      && echo '4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7  /tmp/whisper.tar.gz' | sha256sum -c - \
+      && tar xzf /tmp/whisper.tar.gz -C /src-whisper --strip-components=1 && rm -f /tmp/whisper.tar.gz; \
+      cmake -S /src-whisper -B /src-whisper/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_SERVER=ON; \
+      cmake --build /src-whisper/build --target whisper-server -j"$(nproc)"; \
+      install -Dm755 /src-whisper/build/bin/whisper-server /out/lib/whisper/whisper-server; \
+      strip /out/lib/whisper/whisper-server; \
+      /out/lib/whisper/whisper-server --help >/dev/null; \
     fi
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS language-runtime
 COPY --from=llama-build /out/lib/llama/ /usr/local/lib/llama/
-COPY --from=language-weights --chmod=0444 /planner.gguf /opt/llm/qwen3-1.7b-q4_k_m.gguf
+COPY --from=llama-build /out/lib/whisper/ /usr/local/lib/whisper/
+COPY --from=piper-bin /out/piper/ /opt/piper/
+COPY --from=language-weights --chmod=0444 /planner.gguf /opt/llm/qwen3-4b-instruct-q4_k_m.gguf
+COPY --from=language-weights --chmod=0444 /whisper-small.en-q5_1.bin /opt/llm/whisper-small.en-q5_1.bin
+COPY --from=language-weights --chmod=0444 /piper/ /opt/llm/piper/
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS dora-cli
 ARG TARGETARCH
@@ -98,8 +152,15 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY --from=dora-cli /out/dora /usr/local/bin/dora
 COPY --from=language-runtime /usr/local/lib/llama/ /usr/local/lib/llama/
+COPY --from=language-runtime /usr/local/lib/whisper/ /usr/local/lib/whisper/
+COPY --from=language-runtime /opt/piper/ /opt/piper/
 COPY --from=language-runtime /opt/llm/ /opt/llm/
-RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server && llama-server --version
+RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server \
+    && ln -s /usr/local/lib/whisper/whisper-server /usr/local/bin/whisper-server \
+    && ln -s /opt/piper/piper /usr/local/bin/piper \
+    && llama-server --version \
+    && whisper-server --help >/dev/null \
+    && LD_LIBRARY_PATH=/opt/piper piper --version
 COPY dataflow.yml .
 COPY dora_arm/ dora_arm/
 COPY scripts/entrypoint.py scripts/policy_demo.py scripts/

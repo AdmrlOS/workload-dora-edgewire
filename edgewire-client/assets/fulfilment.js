@@ -6,12 +6,12 @@
   const pause=$('pause-order'),resume=$('resume-order'),stop=$('stop-order');
   const modes=$('scene-switch'),notice=$('packing-message'),link=$('disconnect-viewer');
   const force=$('force-llm'),chat=$('order-chat'),shuffle=$('shuffle-blocks');
-  const preview=$('preview-first');
+  const preview=$('preview-first'),voiceBtn=$('voice-btn'),voiceSpeak=$('voice-speak');
   const colors=['red','blue','yellow','green'];
   const examples=[text.value,'Put one yellow and two green blocks in the tray.',
     'Pack one of each colour.', 'Pack a blue block, then a red block, then a yellow block.'];
   let pending='',detached=false,stopping=false,pausing=false,previousScene='',lastRun='';
-  let proposal=null,lastSlots='',lastStock='',lastChat='';
+  let proposal=null,lastSlots='',lastStock='',lastChat='',recording=null,voiceBusy=false;
   const set=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value;};
   function report(message=''){
     set('packing-message',message);
@@ -100,6 +100,9 @@
     set('stat-calls',displayValue(a?.llm_calls));
     set('stat-processor',vision?.device||'—');
     set('stat-moves',displayValue(s?.order?.completed));
+    const v=s?.voice;
+    set('stat-stt',v?.last_stt_ms!=null?milliseconds(v.last_stt_ms)+(v.stt_runtime?' · '+v.stt_runtime:''):v?.stt_available?v.stt_runtime:'—');
+    set('stat-tts',v?.last_tts_ms!=null?milliseconds(v.last_tts_ms):v?.tts_available?'Ready':'—');
     set('stat-runtime',live?a?.runtime||'—':'Disconnected');
     set('stat-cpu',scaled(resources?.cpu_pct,100,' cores'));
     set('stat-memory',scaled(resources?.memory_mib,1024,' GiB'));
@@ -164,6 +167,14 @@
     $('llm-option').hidden=!a;
     force.disabled=!a?.available||!canPlan;
     if(!a?.available)force.checked=false;
+    const v=s?.voice,hasMic=typeof navigator!=='undefined'&&!!navigator.mediaDevices?.getUserMedia;
+    voiceBtn.hidden=!a||!v?.stt_available||!hasMic;
+    voiceBtn.disabled=voiceBusy||(!recording&&!canPlan);
+    voiceBtn.setAttribute('aria-pressed',String(!!recording));
+    set('voice-btn',voiceBusy?'…':recording?'Stop':'Mic');
+    $('voice-speak-option').hidden=!a||!v?.tts_available;
+    voiceSpeak.disabled=!live||!v?.tts_available;
+    if(!v?.tts_available)voiceSpeak.checked=false;
     $('sample-order').disabled=!ready;
     $('ask-plan').hidden=!datagramConfig;
     $('ask-plan').disabled=!ready||!hasText;
@@ -224,8 +235,10 @@
       const result=await request(data);
       if(previousScene!==scene)return;
       if(data.op==='plan'){
+        const shouldSpeak=voiceSpeak.checked&&result.title&&current?.gem?.voice?.tts_available;
         if(!result.id){
           proposal=result;
+          if(shouldSpeak)speakReply(result.title);
           return;
         }
         // The device checks the one-use ID, operator, scene, stock and reach.
@@ -241,11 +254,13 @@
           throw Error('The simulator or request changed. Submit again to run.');
         if(review){
           proposal={...result,operator};
+          if(shouldSpeak)speakReply(result.title);
           return;
         }
         pending='execute';update();
         await request({op:'execute',id:result.id,challenge:recovery});
         if(previousScene!==scene)return;
+        if(shouldSpeak)speakReply(result.title);
       }
       if(data.op==='pause'){
         pausing=true;
@@ -311,6 +326,71 @@
       report(result.model+' suggested this request. '+(preview.checked?'Select Plan to review.':'Press Run to start.'));
     }catch(e){report(e.message);}
     finally{pending='';update();}
+  };
+  function encodeWav16k(chunks,inRate){
+    const total=chunks.reduce((n,c)=>n+c.length,0),ratio=inRate/16000;
+    const outLen=Math.min(Math.floor(total/ratio),16000*14);
+    const merged=new Float32Array(total);
+    let pos=0;for(const c of chunks){merged.set(c,pos);pos+=c.length;}
+    const buf=new ArrayBuffer(44+outLen*2),dv=new DataView(buf);
+    const str=(o,s)=>{for(let i=0;i<s.length;i++)dv.setUint8(o+i,s.charCodeAt(i));};
+    str(0,'RIFF');dv.setUint32(4,36+outLen*2,true);str(8,'WAVE');str(12,'fmt ');
+    dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);
+    dv.setUint32(24,16000,true);dv.setUint32(28,32000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);
+    str(36,'data');dv.setUint32(40,outLen*2,true);
+    for(let i=0;i<outLen;i++){
+      const s=Math.max(-1,Math.min(1,merged[Math.min(Math.floor(i*ratio),total-1)]));
+      dv.setInt16(44+i*2,s<0?s*0x8000:s*0x7fff,true);
+    }
+    const bytes=new Uint8Array(buf);let bin='';
+    for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    return btoa(bin);
+  }
+  async function speakReply(replyText){
+    try{
+      const res=await request({op:'speak',text:replyText});
+      if(!res?.wav||typeof Audio==='undefined')return;
+      const bin=atob(res.wav),bytes=new Uint8Array(bin.length);
+      for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+      const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+      const audio=new Audio(url);
+      audio.onended=audio.onerror=()=>URL.revokeObjectURL(url);
+      audio.play().catch(()=>URL.revokeObjectURL(url));
+    }catch{}
+  }
+  async function stopVoice(){
+    if(!recording)return;
+    const r=recording;recording=null;voiceBusy=true;report('Transcribing locally…');update();
+    try{
+      r.proc.disconnect();r.src.disconnect();r.stream.getTracks().forEach(t=>t.stop());
+      await r.ctx.close();
+      if(!r.chunks.length)throw Error('No audio recorded.');
+      const wav=encodeWav16k(r.chunks,r.rate);
+      const res=await request({op:'transcribe',wav});
+      if(res?.text){
+        text.value=res.text;invalidate();
+        report('Heard ('+Math.round(res.ms)+' ms · '+res.runtime+'): '+res.text);
+        sendInstruction(res.text);
+      }
+    }catch(e){report(e.message);}
+    finally{voiceBusy=false;update();}
+  }
+  voiceBtn.onclick=async()=>{
+    if(voiceBusy)return;
+    if(recording)return stopVoice();
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      const Ctx=window.AudioContext||window.webkitAudioContext,ctx=new Ctx();
+      const src=ctx.createMediaStreamSource(stream),proc=ctx.createScriptProcessor(4096,1,1);
+      const chunks=[];
+      proc.onaudioprocess=e=>{
+        if(chunks.length*4096/ctx.sampleRate<14)chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        else stopVoice();
+      };
+      src.connect(proc);proc.connect(ctx.destination);
+      recording={stream,ctx,src,proc,chunks,rate:ctx.sampleRate};
+      report('Listening… press Stop when done.');update();
+    }catch(e){report('Microphone unavailable: '+(e.message||'permission denied'));}
   };
   $('chat-open').onclick=()=>{chat.showModal();$('chat-log').scrollTop=$('chat-log').scrollHeight;};
   $('chat-close').onclick=()=>chat.close();

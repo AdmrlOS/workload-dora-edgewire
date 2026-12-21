@@ -535,7 +535,7 @@ func (g *gateway) handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		endpoint, _ := url.Parse(g.cfg.wtURL)
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' "+endpoint.Scheme+"://"+endpoint.Host+"; object-src 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' http://127.0.0.1:* http://localhost:*; media-src 'self' blob:; connect-src 'self' "+endpoint.Scheme+"://"+endpoint.Host+"; object-src 'none'; frame-ancestors 'none'")
 		mux.ServeHTTP(w, r)
 	})
 }

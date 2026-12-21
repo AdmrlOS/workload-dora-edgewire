@@ -169,6 +169,10 @@ body:has(.camera.expanded){overflow:hidden}
 #order-text:disabled{color:var(--muted);background:var(--paper)}
 #order-text:focus-visible{outline-offset:0;z-index:1}
 #packing #plan-order{min-width:100px;font-size:14px}
+#packing #voice-btn{border-right:none;min-width:62px;font-size:13px}
+#packing #voice-btn[aria-pressed="true"]{background:#b91c1c;color:#fff;border-color:#b91c1c}
+#voice-speak-option{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--body);white-space:nowrap}
+#voice-speak{margin:0;accent-color:var(--blue);width:14px;height:14px}
 .order-options{gap:6px;flex-wrap:wrap}
 #packing .order-options button{font-size:12px;min-height:29px;padding:5px 9px;border-radius:3px}
 .order-options button:hover:enabled{background:#e9edfb}
