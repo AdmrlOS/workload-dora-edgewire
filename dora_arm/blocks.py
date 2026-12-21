@@ -18,6 +18,7 @@ COLORS = ('red', 'blue', 'yellow', 'green') * 2
 BLOCK_RGB = {'red': (233, 66, 72), 'green': (47, 196, 128), 'blue': (54, 136, 247), 'yellow': (250, 202, 56)}
 SLOT_TOLERANCE = .010
 JITTER = .004
+SMASH_REACH = .024  # horizontal distance at which the closed jaws strike a cube
 
 
 def validate_action(data):
@@ -25,7 +26,7 @@ def validate_action(data):
     if 'block_action' not in data and 'block_id' not in data:
         return
     action = data.get('block_action')
-    if action not in ('shuffle', 'ball', 'miss', 'nudge'):
+    if action not in ('shuffle', 'ball', 'miss', 'nudge', 'chaos'):
         raise ValueError('Unknown block action')
     if any(data.get(flag) for flag in ('enabled', 'stop', 'reset_stop', 'reset_scene', 'random_ball')):
         raise ValueError('Block actions require a separate disabled command')
@@ -44,10 +45,12 @@ class _Cube:
     p: list
     held: bool = False
     slot: int | None = None
+    broken: float | None = None  # seconds since it shattered
     velocity: list = field(default_factory=lambda: [0., 0., 0.])
 
     def sample(self):
-        return dict(id=self.id, color=self.color, p=self.p[:], held=self.held, slot=self.slot)
+        return dict(id=self.id, color=self.color, p=self.p[:], held=self.held, slot=self.slot,
+                    broken=None if self.broken is None else round(self.broken, 2))
 
     def resting(self):
         return not self.held and abs(self.p[2]-SIZE/2) < .0001 and not any(self.velocity)
@@ -87,7 +90,7 @@ class BlockWorld:
     def __init__(self, sequence, revision, rng=random):
         self.ack, self.revision, self.rng = sequence, revision, rng
         self.error = self.last_gap = self.last_tool = self.offset = None
-        self.miss_pending = False
+        self.miss_pending = self.chaos = False
         points = rng.sample(STOCK, len(COLORS))
         self.items = [_Cube(i, color, self._position(points[i]))
                       for i, color in enumerate(rng.sample(COLORS, len(COLORS)))]
@@ -104,6 +107,9 @@ class BlockWorld:
         self.ack, self.error = sequence, None
         if action == 'miss':
             self.miss_pending = True
+            return
+        if action == 'chaos':
+            self.chaos = True
             return
         if action != 'nudge' or type(block_id) is not int or not 0 <= block_id < len(self.items):
             self.error = 'Invalid nudge target'
@@ -124,11 +130,17 @@ class BlockWorld:
         if not dt:
             return
         tool, gap = tool_tip(joints), joints[-1]
-        held = next((item for item in self.items if item.held), None)
+        for cube in self.items:
+            if cube.broken is not None:
+                cube.broken = min(cube.broken+dt, 2.)
+        if self.chaos:
+            self.smash(tool)
+        intact = [cube for cube in self.items if cube.broken is None]
+        held = next((item for item in intact if item.held), None)
         # One closing edge per attempt. A miss cannot turn into a grasp on
         # the next servo tick without opening and trying again.
-        if held is None and self.last_gap is not None and self.last_gap > SIZE >= gap:
-            for cube in self.items:
+        if not self.chaos and held is None and self.last_gap is not None and self.last_gap > SIZE >= gap:
+            for cube in intact:
                 if (math.dist(tool[:2], cube.p[:2]) < .012 and
                         -.010 <= tool[2]-cube.p[2] <= .020):
                     if self.miss_pending:
@@ -145,7 +157,18 @@ class BlockWorld:
             held.velocity = [clamp((a-b)/dt, -1., 1.) for a,b in zip(tool, self.last_tool)]
             if gap > SIZE+.006:
                 held.held = False
-        for cube in self.items:
+        for cube in intact:
             if not cube.held:
-                cube.free_step(dt, self.items, released=cube is held)
+                cube.free_step(dt, intact, released=cube is held)
         self.last_tool, self.last_gap = tool, gap
+
+    def smash(self, tool):
+        """Shatter what the jaws strike. The shock makes every other cube jump."""
+        struck = [c for c in self.items if c.broken is None and math.dist(tool[:2], c.p[:2]) < SMASH_REACH
+                  and abs(tool[2]-c.p[2]) < SIZE]
+        for cube in struck:
+            cube.broken, cube.held, cube.slot = 0., False, None
+        if struck:
+            for cube in self.items:
+                if cube.broken is None and cube.resting():
+                    cube.velocity[2] = self.rng.uniform(.4, .9)

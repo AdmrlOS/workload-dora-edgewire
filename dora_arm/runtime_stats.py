@@ -1,6 +1,52 @@
-"""Workload-wide cgroup v2 counters for the dashboard."""
+"""Model timings and workload-wide cgroup v2 counters for the dashboard."""
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
+from statistics import median
 import time
+
+
+class Trace:
+    """Every model reports here. Holds timings only, never prompts, speech or images."""
+
+    def __init__(self, state, clock=time.monotonic):
+        self.state, self.clock = state, clock
+        self.recent, self.pids = {}, {}
+        self.models = state['perf'] = {}
+        self.begin()
+
+    def record(self, model, ms, rate=None):
+        """Count one completed inference. Rate is in the model's own unit."""
+        recent = self.recent.setdefault(model, deque(maxlen=32))
+        recent.append(ms)
+        calls = self.models.get(model, {}).get('calls', 0) + 1
+        self.models[model] = dict(calls=calls, ms=round(ms, 1), p50=round(median(recent), 1),
+                                  rate=round(rate, 1) if rate else None)
+
+    def memory(self, proc=Path('/proc')):
+        """Resident MiB of each model's own process. Tegra GPU buffers are not in this figure."""
+        sizes = {model: _counter(proc / str(pid) / 'status', b'VmRSS:') for model, pid in list(self.pids.items())}
+        return {model: round(kib / 1024, 1) for model, kib in sizes.items() if kib is not None}
+
+    def begin(self, keep=None):
+        """Start a request. Speech that produced it stays as its first stage."""
+        kept = self.state.get('pipeline', {})
+        self.state['pipeline'] = kept if keep and set(kept) == {keep} else {}
+
+    @contextmanager
+    def stage(self, name, by):
+        """Time one step of the request. Repeated steps add up."""
+        previous = self.state['pipeline'].get(name, {})
+        stage = self.state['pipeline'][name] = dict(
+            by=by, status='active', ms=previous.get('ms', 0), n=previous.get('n', 0) + 1)
+        start = self.clock()
+        try:
+            yield stage
+            stage['status'] = 'done'
+        finally:
+            if stage['status'] == 'active':
+                stage['status'] = 'failed'
+            stage['ms'] = round(stage['ms'] + (self.clock() - start) * 1000, 1)
 
 
 def _counter(path, key=None):
@@ -12,7 +58,7 @@ def _counter(path, key=None):
     if key is not None:
         for line in value.splitlines():
             fields = line.split()
-            if len(fields) == 2 and fields[0] == key:
+            if len(fields) >= 2 and fields[0] == key:
                 value = fields[1]
                 break
         else:

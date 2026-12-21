@@ -4,6 +4,7 @@ from collections import Counter
 from functools import cache
 import math
 from pathlib import Path
+import random
 import secrets
 import time
 
@@ -17,6 +18,16 @@ RETRIES = 2
 # A common index for a physical site. Tray slots come first, then stock.
 SITES = SLOTS + STOCK
 TRAY = len(SLOTS)
+MOTION = 'Inverse kinematics'
+# Fist held out over the front of the bench, facing the default 3D view.
+FIST = [1.47, -.11, -1.07, 1.86, .31, .47, -.56, 0.]
+
+
+def reach(part, gap=0., twist=0.):
+    """A pose part of the way from the survey to the outstretched fist."""
+    pose = [a+(b-a)*part for a, b in zip(SURVEY, FIST)]
+    pose[6], pose[7] = pose[6]+twist, gap
+    return validate_positions(pose)
 
 
 def plan(xy, slot):
@@ -30,6 +41,18 @@ def plan(xy, slot):
              ('Release', drop, .035, .060), ('Retract', drop, .100, .060)]
     return {label: validate_positions(inverse_kinematics([*p, z], HOME[:7]+[gap]))
             for label, p, z, gap in steps}
+
+
+def flail(rng):
+    """A random reachable pose above the blocks, with the forearm and wrist twisted."""
+    while True:
+        point = [rng.uniform(.10, .28), rng.uniform(-.02, .22), rng.uniform(.11, .26)]
+        try:
+            pose = inverse_kinematics(point, HOME[:7]+[rng.choice((0., .06))], rng.uniform(3.2, 3.6))
+        except ValueError:
+            continue
+        pose[4], pose[6] = rng.uniform(-1.2, 1.2), rng.uniform(-1.2, 1.2)
+        return validate_positions(pose)
 
 
 def tray(items):
@@ -250,22 +273,32 @@ class Fulfilment:
         self.target = target
         route = self._route_for(board, items)
         self.can_nudge = any(a >= TRAY for a, _ in route)
+        slots = [i for i, c in enumerate(goal) if c is not None and board[i] != c]
+        skipped = challenge == 'nudge' and not self.can_nudge
+        self.accepting_fault = bool(route)
+        return await self._launch(frame, self.pack(board), items=[goal[i] for i in slots], slots=slots,
+                                  goal=goal[:], title=title, total=len(route), challenge=challenge,
+                                  queued='none' if skipped else challenge,
+                                  log=['Nudge skipped · tray pickup only'] if skipped else [])
+
+    async def start_stunt(self, data, stunt, title):
+        """Chaos smashes every cube until the next shuffle. A fist bump touches none."""
+        frame = self._ready(data)
+        operation, total = {'chaos': (self.smash, len(frame['blocks']['items'])), 'bump': (self.bump, 1)}[stunt]
+        self.accepting_fault = False
+        return await self._launch(frame, operation(), items=[], slots=[], goal=[None]*TRAY, title=title,
+                                  total=total, challenge='none', queued='none', log=[], stunt=stunt)
+
+    async def _launch(self, frame, operation, **order):
+        s = self.skill
         self._claim(frame)
         run_id = secrets.token_hex(8)
-        slots = [i for i, c in enumerate(goal) if c is not None and board[i] != c]
-        self.order = dict(items=[goal[i] for i in slots], slots=slots, packed=0,
-                          goal=goal[:], title=title, completed=0, total=len(route),
-                          retries=0, scans=0, challenge=challenge, queued=challenge,
-                          status='running', log=[], vision=None)
-        if challenge == 'nudge' and not self.can_nudge:
-            self.order['queued'] = 'none'
-            self.event('Nudge skipped · tray pickup only')
+        self.order = dict(packed=0, completed=0, retries=0, scans=0, status='running', vision=None, **order)
         self.pause_requested = False
-        self.accepting_fault = bool(route)
         s.state.update(active=True, run_id=run_id, kind='pack', order=self.order,
                        stage='Starting', seconds=None)
         # The local task owns the lease independently of the viewer and HTTP request.
-        s.running = asyncio.create_task(self.execute(board))
+        s.running = asyncio.create_task(self.execute(operation))
         await asyncio.sleep(0)
         return dict(id=run_id, items=self.order['items'][:])
 
@@ -285,7 +318,10 @@ class Fulfilment:
         f = await s.move('Survey', SURVEY)
         for attempt in range(RETRIES+1):
             s.state['stage'] = 'Checking tray' if any(expected[:TRAY]) else 'Scanning stock'
-            result = await s.wait_still(self.capture(f), f)
+            with s.trace.stage('see', 'Two cameras') as stage:
+                result = await s.wait_still(self.capture(f), f)
+                stage['by'] = result['device']
+            s.trace.record('vision', result['ms'], result['views']*1000/result['ms'])
             self.order['scans'] += 1
             self.order['vision'] = {key: result[key] for key in ('device', 'ms', 'views')}
             items = f['blocks']['items']
@@ -338,43 +374,83 @@ class Fulfilment:
                 raise ValueError('Release not confirmed')
         return True
 
-    async def execute(self, expected):
+    async def smash(self):
+        """Flail between random poses and slam the closed jaws through each cube."""
+        s, rng = self.skill, random.Random()
+        await self.action('chaos')
+
+        def above(xy, z):
+            return validate_positions(inverse_kinematics([*xy, z], HOME[:7]+[0.]))
+
+        with s.trace.stage('move', MOTION):
+            f = s.frame()
+            while intact := [b for b in f['blocks']['items'] if b['broken'] is None]:
+                for _ in range(rng.randint(1, 3)):
+                    await s.move('CHAOS', flail(rng), rng.randint(6, 14))
+                xy = rng.choice(intact)['p'][:2]
+                await s.move('CHAOS · winding up', above(xy, .120))
+                f = await s.move('CHAOS · SMASH', above(xy, .026), 15)
+                smashed = sum(b['broken'] is not None for b in f['blocks']['items'])
+                if smashed == self.order['completed']:
+                    raise ValueError('A block survived')
+                self.order['completed'] = smashed
+                self.event(f'Smashed {smashed} of {self.order["total"]}')
+            await s.move('Admiring the damage', SURVEY)
+        return 'complete', 'Everything smashed'
+
+    async def bump(self):
+        s = self.skill
+        with s.trace.stage('move', MOTION):
+            await s.move('Making a fist', reach(0.))
+            await s.move('Fist out', reach(.85))
+            await s.move('Fist out · bump it', reach(.85), 30)
+            await s.move('Winding up', reach(.65))
+            await s.move('BUMP', reach(1.))
+            self.order['completed'] = 1
+            self.event('Bumped')
+            for twist in (.45, -.45, .45, -.45):  # Fingers out, wiggling, on the way back.
+                await s.move('Boom', reach(.7, .06, twist), 8)
+            await s.move('Boom', SURVEY)
+        return 'complete', 'Fist bumped'
+
+    async def pack(self, expected):
+        board, targets, items = await self.scan(expected)
+        attempts = 0
+        while True:
+            route = self._route_for(board, items)
+            self.order['total'] = self.order['completed'] + len(route)
+            if not route:
+                return 'complete', 'Order verified'
+            if self.pause_requested:
+                return 'paused', 'Paused'
+            source, dest = route[0]
+            color = board[source]
+            with self.skill.trace.stage('move', MOTION):
+                moved = await self.transfer(color, source, dest, targets[source], route[1:])
+            if not moved:
+                if attempts == RETRIES:
+                    raise ValueError('Retry limit reached for '+color)
+                attempts += 1
+                self.order['retries'] += 1
+                self.event('Empty grasp · rescanning for '+color)
+                # A nudge can alter stock, but must never change the tray.
+                board, targets, items = await self.scan(board[:TRAY])
+                continue
+            attempts = 0
+            expected = list(_moved(board, source, dest))
+            board, targets, items = await self.scan(expected)
+            self.order['completed'] += 1
+            if dest < TRAY:
+                self.order['packed'] += 1
+            place = f'slot {dest+1}' if dest < TRAY else f'stock {dest-TRAY+1}'
+            self.event(f'Verified {color} in {place}')
+
+    async def execute(self, operation):
         start = time.monotonic()
         s = self.skill
         status = 'failed'
         try:
-            board, targets, items = await self.scan(expected)
-            attempts = 0
-            while True:
-                route = self._route_for(board, items)
-                self.order['total'] = self.order['completed'] + len(route)
-                if not route:
-                    status = 'complete'
-                    s.state['stage'] = 'Order verified'
-                    break
-                if self.pause_requested:
-                    status = 'paused'
-                    s.state['stage'] = 'Paused'
-                    break
-                source, dest = route[0]
-                color = board[source]
-                if not await self.transfer(color, source, dest, targets[source], route[1:]):
-                    if attempts == RETRIES:
-                        raise ValueError('Retry limit reached for '+color)
-                    attempts += 1
-                    self.order['retries'] += 1
-                    self.event('Empty grasp · rescanning for '+color)
-                    # A nudge can alter stock, but must never change the tray.
-                    board, targets, items = await self.scan(board[:TRAY])
-                    continue
-                attempts = 0
-                expected = list(_moved(board, source, dest))
-                board, targets, items = await self.scan(expected)
-                self.order['completed'] += 1
-                if dest < TRAY:
-                    self.order['packed'] += 1
-                place = f'slot {dest+1}' if dest < TRAY else f'stock {dest-TRAY+1}'
-                self.event(f'Verified {color} in {place}')
+            status, s.state['stage'] = await operation
         except asyncio.CancelledError:
             status = 'stopped'
             s.state['stage'] = 'Stopped'

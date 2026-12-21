@@ -19,6 +19,7 @@ class Simulator:
         self.last_step = time.monotonic()
         self.blocks = None
         self.revision = 0
+        self.chaos_session = None
         # At 200 Hz this covers the whole freshness window even if every
         # tick is a distinct action and an earlier servo is repeated.
         self.scene_keys = deque(maxlen=128)
@@ -46,8 +47,11 @@ class Simulator:
             elif action == "ball" or servo["reset_scene"]:
                 self.blocks = None
                 self.ball.reset(servo["sequence"], randomize=servo.get("random_ball", False))
-            elif self.blocks and action in ("miss", "nudge"):
+            elif self.blocks and action in ("miss", "nudge", "chaos"):
                 self.blocks.fault(action, servo["sequence"], servo.get("block_id"))
+                self.chaos_session = servo["session_id"] if action == "chaos" else None
+        if self.blocks and servo["session_id"] != self.chaos_session:
+            self.blocks.chaos = False  # Ends with the task, however that task ended.
         world = self.blocks if self.blocks else self.ball
         world.step(self.arm.positions, dt)
 

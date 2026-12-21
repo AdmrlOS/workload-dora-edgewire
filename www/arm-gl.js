@@ -219,10 +219,27 @@ window.ArmView = class ArmView {
       this.block(base,[x,y+.028,.001],[.022,.003,.0006],full?[.06,.72,.46]:[.26,.36,.5]);
     }
     for(const b of blocks.items){
+      if(b.broken!=null){this.debris(base,b,blocks.size,paint[b.color]);continue;}
       const [x,y,z]=b.held?this.points[7].map((v,i)=>i===2?Math.max(.015,v-.011):v):b.p;
       const side=blocks.size;
       this.contactShadow(x,y,.031,.82/(1+15*z));
       this.block(base,[x,y,z],[side,side,side],paint[b.color]);
+    }
+  }
+  debris(base,b,size,color){
+    // Eight shards on ballistic paths from the point of impact. Age advances
+    // locally between the device's 10 Hz samples.
+    const key=b.id+':'+b.p,now=Date.now()/1000;
+    if(this.shattered?.[b.id]?.key!==key)this.shattered={...this.shattered,[b.id]:{key,at:now-b.broken}};
+    const age=now-this.shattered[b.id].at,half=size/4;
+    for(let k=0;k<8;k++){
+      const side=[k&1?1:-1,k&2?1:-1,k&4?1:-1],spin=(b.id*8+k)*2.4;
+      const up=.45+.16*(k%5),start=Math.max(half,b.p[2]+side[2]*half);
+      const land=(up+Math.sqrt(up*up+19.62*(start-half)))/9.81,t=Math.min(age,land);
+      const x=b.p[0]+side[0]*half+Math.cos(spin)*.34*t,y=b.p[1]+side[1]*half+Math.sin(spin)*.34*t;
+      const z=t<land?start+up*t-4.905*t*t:half;
+      const frame=this.mul(this.T(x,y,z),this.mul(this.Rz(spin+9*t),this.Rx(t<land?14*t:0)));
+      this.block(frame,[0,0,0],[2*half,2*half,2*half],color);
     }
   }
   gemBench(){

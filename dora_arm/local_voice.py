@@ -2,6 +2,7 @@
 import asyncio
 import base64
 from contextlib import suppress
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import socket
 import tempfile
 import time
+import wave
 
 import aiohttp
 
@@ -22,7 +24,7 @@ STT_MODEL_NAME = 'Whisper base.en'
 TTS_VOICE_NAME = 'Piper lessac'
 WHISPER_DOMAIN_PROMPT = (
     'Pack, add, set, swap, replace, remove, undo, empty, observe, restore, '
-    'tray, package, bench, slot, red, blue, green, yellow, block, blocks.'
+    'chaos, fist bump, clean up, shuffle, tray, package, bench, slot, red, blue, green, yellow, block, blocks.'
 )
 
 _CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]+')
@@ -42,6 +44,15 @@ def validate_wav_b64(wav_b64):
     if raw[:4] != b'RIFF' or raw[8:12] != b'WAVE':
         raise ValueError('Audio clip must be a PCM WAV recording.')
     return raw
+
+
+def realtime_factor(raw, ms):
+    """Seconds of audio handled per second of work. None if the header is malformed."""
+    try:
+        with wave.open(BytesIO(raw)) as clip:
+            return clip.getnframes() / clip.getframerate() * 1000 / ms
+    except (wave.Error, EOFError, ZeroDivisionError):
+        return None
 
 
 def clean_transcript(text):
@@ -94,8 +105,8 @@ def piper_command(binary, model):
 
 
 class LocalVoice:
-    def __init__(self, state):
-        self.parent_state = state
+    def __init__(self, state, trace):
+        self.trace = trace
         self.whisper_server = Path(os.getenv('GEM_WHISPER_SERVER', '/usr/local/bin/whisper-server')).resolve()
         self.whisper_weights = Path(os.getenv('GEM_WHISPER_MODEL', '/opt/llm/whisper-base.en-q5_1.bin')).resolve()
         self.piper_bin = Path(os.getenv('GEM_PIPER_BIN', '/usr/local/bin/piper')).resolve()
@@ -117,8 +128,6 @@ class LocalVoice:
             stt_model=STT_MODEL_NAME,
             tts_voice=TTS_VOICE_NAME,
             stt_runtime='starting' if self._stt_installed else 'unavailable',
-            last_stt_ms=None,
-            last_tts_ms=None,
         )
 
     @property
@@ -159,6 +168,7 @@ class LocalVoice:
             except (OSError, TimeoutError):
                 pass
             finally:
+                del self.trace.pids['piper']
                 self.piper_proc = None
                 self.piper_dir = None
             await asyncio.sleep(2)
@@ -178,6 +188,7 @@ class LocalVoice:
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,
             )
+            self.trace.pids['piper'] = proc.pid
             try:
                 # Warm up the ONNX graph and espeak tables once so live replies are instant.
                 warm_wav = Path(workdir) / 'warmup.wav'
@@ -215,6 +226,7 @@ class LocalVoice:
                 stdin=asyncio.subprocess.DEVNULL,
                 env=server_env(home, use_gpu),
             )
+            self.trace.pids['whisper'] = proc.pid
             try:
                 base_url = f'http://127.0.0.1:{port}'
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as client:
@@ -236,6 +248,7 @@ class LocalVoice:
                     )
                     await proc.wait()
             finally:
+                del self.trace.pids['whisper']
                 if proc.returncode is None:
                     with suppress(ProcessLookupError):
                         proc.terminate()
@@ -251,62 +264,72 @@ class LocalVoice:
         if not self.state['stt_available'] or self.client is None or self.port is None:
             raise ValueError('Local voice recognition is unavailable on this device.')
         async with self.stt_lock:
-            form = aiohttp.FormData()
-            form.add_field('file', raw, filename='clip.wav', content_type='audio/wav')
-            form.add_field('response_format', 'json')
-            form.add_field('temperature', '0.0')
-            start = time.monotonic()
-            try:
-                async with self.client.post(f'http://127.0.0.1:{self.port}/inference', data=form) as resp:
-                    resp.raise_for_status()
-                    payload = await resp.json()
-            except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
-                raise ValueError('Local voice transcription failed. Please try again.') from exc
-            ms = round((time.monotonic() - start) * 1000, 1)
-            text = clean_transcript(payload.get('text', ''))
-            self.state.update(last_stt_ms=ms)
-            if not text:
-                raise ValueError('No speech detected. Try speaking closer to the mic.')
-            return dict(text=text, ms=ms, runtime=self.state['stt_runtime'], model=STT_MODEL_NAME)
+            self.trace.begin()
+            with self.trace.stage('listen', STT_MODEL_NAME):
+                return await self._transcribe(raw)
+
+    async def _transcribe(self, raw):
+        form = aiohttp.FormData()
+        form.add_field('file', raw, filename='clip.wav', content_type='audio/wav')
+        form.add_field('response_format', 'json')
+        form.add_field('temperature', '0.0')
+        start = time.monotonic()
+        try:
+            async with self.client.post(f'http://127.0.0.1:{self.port}/inference', data=form) as resp:
+                resp.raise_for_status()
+                payload = await resp.json()
+        except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
+            raise ValueError('Local voice transcription failed. Please try again.') from exc
+        ms = round((time.monotonic() - start) * 1000, 1)
+        text = clean_transcript(payload.get('text', ''))
+        self.trace.record('whisper', ms, realtime_factor(raw, ms))
+        if not text:
+            raise ValueError('No speech detected. Try speaking closer to the mic.')
+        return dict(text=text, ms=ms, runtime=self.state['stt_runtime'], model=STT_MODEL_NAME)
 
     async def speak(self, text):
         cleaned = sanitize_speak_text(text)
         if not self._tts_installed:
             raise ValueError('Local voice synthesis is unavailable on this device.')
         async with self.tts_lock:
-            start = time.monotonic()
-            proc = self.piper_proc
-            workdir = self.piper_dir
-            if proc is not None and proc.returncode is None and workdir is not None:
-                self.tts_seq += 1
-                out_path = workdir / f'tts-{self.tts_seq}.wav'
-                try:
-                    req = json.dumps({'text': cleaned, 'output_file': str(out_path)}) + '\n'
-                    proc.stdin.write(req.encode('utf-8'))
-                    await proc.stdin.drain()
-                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
-                    if not line or line.decode('utf-8', errors='replace').strip() != str(out_path):
-                        raise OSError('Piper worker returned unexpected output')
-                    raw = out_path.read_bytes()
-                except (TimeoutError, OSError) as exc:
-                    with suppress(ProcessLookupError):
-                        proc.kill()
-                    self.piper_proc = None
-                    raise ValueError('Local speech synthesis failed. Please retry.') from exc
-                finally:
-                    with suppress(OSError):
-                        out_path.unlink()
-            else:
-                raw = await self._speak_oneshot(cleaned)
-            if len(raw) < 44 or len(raw) > MAX_TTS_WAV_BYTES:
-                raise ValueError('Local speech synthesis failed.')
-            ms = round((time.monotonic() - start) * 1000, 1)
-            self.state.update(last_tts_ms=ms)
-            return dict(
-                wav=base64.b64encode(raw).decode('ascii'),
-                ms=ms,
-                voice=TTS_VOICE_NAME,
-            )
+            with self.trace.stage('speak', TTS_VOICE_NAME):
+                return await self._speak(cleaned)
+
+    async def _speak(self, cleaned):
+        start = time.monotonic()
+        proc = self.piper_proc
+        workdir = self.piper_dir
+        if proc is not None and proc.returncode is None and workdir is not None:
+            self.tts_seq += 1
+            out_path = workdir / f'tts-{self.tts_seq}.wav'
+            try:
+                req = json.dumps({'text': cleaned, 'output_file': str(out_path)}) + '\n'
+                proc.stdin.write(req.encode('utf-8'))
+                await proc.stdin.drain()
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
+                if not line or line.decode('utf-8', errors='replace').strip() != str(out_path):
+                    raise OSError('Piper worker returned unexpected output')
+                raw = out_path.read_bytes()
+            except (TimeoutError, OSError) as exc:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                self.piper_proc = None
+                raise ValueError('Local speech synthesis failed. Please retry.') from exc
+            finally:
+                with suppress(OSError):
+                    out_path.unlink()
+        else:
+            raw = await self._speak_oneshot(cleaned)
+        if len(raw) < 44 or len(raw) > MAX_TTS_WAV_BYTES:
+            raise ValueError('Local speech synthesis failed.')
+        ms = round((time.monotonic() - start) * 1000, 1)
+        self.trace.record('piper', ms, realtime_factor(raw, ms))
+        return dict(
+            text=cleaned,
+            wav=base64.b64encode(raw).decode('ascii'),
+            ms=ms,
+            voice=TTS_VOICE_NAME,
+        )
 
     async def _speak_oneshot(self, cleaned):
         piper_lib = str(self.piper_bin.resolve().parent)

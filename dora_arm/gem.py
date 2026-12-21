@@ -16,7 +16,7 @@ from .blocks import SURVEY
 from .fulfilment import Fulfilment
 from .assistant import Assistant
 from .local_voice import LocalVoice
-from .runtime_stats import ResourceSampler
+from .runtime_stats import ResourceSampler, Trace
 from .session import ControlSession
 
 MAX_BODY = 1024 * 1024
@@ -63,8 +63,9 @@ class Skill:
         if self.socket:
             root = Path(os.getenv('GEM_MODEL_ROOT', '/data/dora-arm'))
             self.state['models'] = [k for k in ('act','xvla') if (root/('gem-'+k)/'model.safetensors').is_file()]
+        self.trace = Trace(self.state)
         self.assistant = Assistant(self)
-        self.voice = LocalVoice(self.state)
+        self.voice = LocalVoice(self.state, self.trace)
         store.gem = self.state
         store.stop_skill = self.stop
 
@@ -86,7 +87,8 @@ class Skill:
         resources = ResourceSampler()
 
         def read_stats():
-            return dict(load=load_percent() if self.socket else None, resources=resources.sample())
+            return dict(load=load_percent() if self.socket else None, resources=resources.sample(),
+                        model_mib=self.trace.memory())
 
         async def sample():
             while True:
@@ -122,6 +124,7 @@ class Skill:
         result = await self.worker(request)
         # Never publish physical predictions, images or joint readings in telemetry.
         self.state['metrics'] = {k:result[k] for k in ('ms','setup_ms','peak_mb','device','chunk','model')}
+        self.trace.record(model, result['ms'], result['chunk']*1000/result['ms'])
         return result
 
     async def worker(self, request):
@@ -144,7 +147,8 @@ class Skill:
                 raise ValueError(result['error'])
             return result
 
-    async def move(self, name, goal):
+    async def move(self, name, goal, ticks=None):
+        """Drive to a settled goal, or swing towards it for a number of command ticks."""
         self.state['stage'] = name
         first = self.seq+1
         async with asyncio.timeout(5):
@@ -161,9 +165,11 @@ class Skill:
                 self.seq += 1
                 self.control.handle(dict(type='target', positions=goal, sequence=self.seq,
                                          enabled=not arrived, freshness_token=s['freshness_token']))
-                if arrived:
+                if arrived and ticks is None:
                     await asyncio.sleep(.11)
                     return self.frame()
+                if ticks is not None and self.seq-first >= ticks:
+                    return f
                 await asyncio.sleep(1/30)
 
     async def wait_still(self, operation, start):
@@ -241,7 +247,7 @@ class Skill:
         if op == 'transcribe':
             return await self.voice.transcribe(data.get('wav'))
         if op == 'speak':
-            return await self.voice.speak(data.get('text'))
+            return await self.voice.speak(await self.assistant.compose(data))
         if op == 'fault':
             return await self.fulfilment.dispatch(data)
         if not self.socket or not Path(self.socket).is_socket():

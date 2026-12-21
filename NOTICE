@@ -29,12 +29,28 @@ and reposed for animation. Each adapted asset retains its respective terms.
 The optical centres and stand placement are simulation estimates.
 See scripts/build_gem_mesh.py for the conversion and print comparisons.
 
-Offline language planning
+Offline language and speech models
 
-Qwen3-1.7B, Qwen Team, distributed under Apache-2.0 (see LICENSE).
-https://huggingface.co/Qwen/Qwen3-1.7B
-GGUF Q4_K_M quantization by Unsloth, revision d7f544eead698dbd1f15126ef60b45a1e1933222
-https://huggingface.co/unsloth/Qwen3-1.7B-GGUF
+The models and runtimes below are included in the image. No model files are
+fetched at device startup. The Dockerfile pins each revision and checksum.
+
+Qwen3-4B-Instruct-2507, Qwen Team, distributed under Apache-2.0 (see LICENSE).
+https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
+GGUF Q4_K_M quantization by Unsloth, revision a06e946bb6b655725eafa393f4a9745d460374c9
+https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF
 llama.cpp b7945, ggml authors, MIT. See licenses/llama*.txt for the
-runtime, cpp-httplib and nlohmann/json notices. The model and runtime
-are included in the image. No model files are fetched at device startup.
+runtime, cpp-httplib and nlohmann/json notices.
+
+Whisper base.en, OpenAI, MIT. https://github.com/openai/whisper
+Q5_1 conversion from https://huggingface.co/ggerganov/whisper.cpp
+whisper.cpp, ggml authors, MIT. See licenses/whisper.cpp-MIT.txt.
+
+Piper 2023.11.14-2, Michael Hansen, MIT. See licenses/piper-MIT.txt.
+https://github.com/rhasspy/piper
+The Piper release bundles eSpeak NG (GPL-3.0-or-later,
+https://github.com/espeak-ng/espeak-ng) and ONNX Runtime (MIT,
+https://github.com/microsoft/onnxruntime).
+Voice en_US-lessac-medium from https://huggingface.co/rhasspy/piper-voices,
+trained on the Lessac Technologies data for Blizzard 2013. The dataset has
+its own research licence terms:
+https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html

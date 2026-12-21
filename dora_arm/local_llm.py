@@ -12,6 +12,7 @@ import aiohttp
 MODEL = 'Qwen3 4B · Q4_K_M'
 CONTEXT = 1024
 MAX_OUTPUT = 24
+MAX_REPLY = 48
 CU13_LIB = Path('/data/dora-arm/smolvla/gpu/lib/python3.13/site-packages/nvidia/cu13/lib')
 NVIDIA_LIB = Path('/run/admiral/nvidia/lib')
 ADMIRAL_SHIM_LIB = Path('/run/admrl/cuda-shim/lib')
@@ -85,6 +86,16 @@ def prompt(instruction, tray, previous, history):
             '\nRequest: '+request+' =><|im_end|>\n<|im_start|>assistant\n')
 
 
+def reply_prompt(instruction, facts):
+    """Share the planner's cached system prefix. A second system prompt would evict it."""
+    request, facts = (json.dumps(s, ensure_ascii=False).replace('<', r'\u003c') for s in (instruction, facts))
+    return ('<|im_start|>system\n'+SYSTEM+'<|im_end|>\n<|im_start|>user\n'
+            'Do not output a command now. You are GEM, a friendly robot arm talking to your operator. '
+            'They said: '+request+'\nWhat is true: '+facts+
+            '\nSay one short, casual spoken sentence of at most 18 words that answers them, using only what is true.'
+            '<|im_end|>\n<|im_start|>assistant\n')
+
+
 def decode(output):
     """Independent validation even when the server applies the decoding grammar."""
     if not isinstance(output, str) or len(output) > 80:
@@ -103,7 +114,7 @@ def decode(output):
     raise ValueError('The local planner could not produce a valid task. Try a different instruction.')
 
 
-def completion_stats(timings, elapsed_ms):
+def completion_stats(timings, elapsed_ms, limit=MAX_OUTPUT):
     """Expose only measured timing fields, never the prompt or raw model reply."""
     if not isinstance(timings, dict):
         timings = {}
@@ -117,7 +128,7 @@ def completion_stats(timings, elapsed_ms):
         # The local request has a 44 s timeout. Reject malformed/non-finite values.
         return round(ms, 3) if type(ms) in (int, float) and 0 < ms < 60_000 else None
 
-    prompt_n, generated = count('prompt_n'), count('predicted_n', MAX_OUTPUT)
+    prompt_n, generated = count('prompt_n'), count('predicted_n', limit)
     prompt_ms, decode_ms = duration('prompt_ms'), duration('predicted_ms')
     # In llama.cpp b7945 the first token ends prompt evaluation and starts
     # the decode clock. N sampled tokens span N-1 intervals. The server's
@@ -185,8 +196,8 @@ def server_env(home, use_gpu, base_env=None, shim_dir=ADMIRAL_SHIM_LIB):
 
 
 class LocalModel:
-    def __init__(self, state):
-        self.state = state
+    def __init__(self, state, trace):
+        self.state, self.trace = state, trace
         self.server = Path(os.getenv('GEM_LLM_SERVER', '/usr/local/bin/llama-server')).resolve()
         self.weights = Path(os.getenv('GEM_LLM_MODEL', '/opt/llm/qwen3-4b-instruct-q4_k_m.gguf')).resolve()
         self.client = None
@@ -218,6 +229,7 @@ class LocalModel:
             # and no inherited tokens. There is no externally exposed LLM port.
             proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL,
                 env=server_env(home, use_gpu))
+            self.trace.pids['qwen'] = proc.pid
             try:
                 async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=sock),
                                                   timeout=aiohttp.ClientTimeout(total=44)) as client:
@@ -243,6 +255,7 @@ class LocalModel:
                     self.state.update(available=True, runtime='local GPU' if use_gpu else 'local CPU')
                     await proc.wait()
             finally:
+                del self.trace.pids['qwen']
                 if proc.returncode is None:
                     with suppress(ProcessLookupError):
                         proc.terminate()
@@ -253,22 +266,29 @@ class LocalModel:
                             proc.kill()
                         await proc.wait()
 
-    async def infer(self, instruction, tray, previous, history):
+    async def complete(self, body, limit):
+        """Run one bounded completion. Every finished call counts, even if its answer is rejected."""
         if not self.state['available'] or self.client is None:
             raise ValueError('Local model unavailable. Wait for startup or try a standard command.')
-        body = dict(prompt=prompt(instruction, tray, previous, history), grammar=GRAMMAR,
-                    n_predict=MAX_OUTPUT, temperature=0, seed=42, cache_prompt=True, stream=False)
+        body = dict(body, n_predict=limit, cache_prompt=True, stream=False)
         start = time.monotonic()
         try:
             async with self.client.post('http://localhost/completion', json=body) as response:
                 response.raise_for_status()
                 result = await response.json()
         except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
-            raise ValueError('Local planning failed. No motion requested. Please retry.') from exc
+            raise ValueError('Local model failed. No motion requested. Please retry.') from exc
         if result.get('truncated') or result.get('stop_type') == 'limit':
             raise ValueError('Instruction too long. Please shorten it.')
-        intent = decode(result.get('content'))
-        # Count the model call even when the subsequent inventory check rejects it.
-        stats = completion_stats(result.get('timings'), (time.monotonic()-start)*1000)
+        stats = completion_stats(result.get('timings'), (time.monotonic()-start)*1000, limit)
         self.state.update(last_llm=stats, llm_calls=self.state.get('llm_calls', 0)+1)
-        return intent
+        self.trace.record('qwen', stats['ms'], stats['decode_tps'])
+        return result.get('content')
+
+    async def infer(self, instruction, tray, previous, history):
+        return decode(await self.complete(dict(prompt=prompt(instruction, tray, previous, history),
+                                               grammar=GRAMMAR, temperature=0, seed=42), MAX_OUTPUT))
+
+    async def reply(self, instruction, facts):
+        return await self.complete(dict(prompt=reply_prompt(instruction, facts), stop=['\n'],
+                                        temperature=.7, top_p=.9), MAX_REPLY)

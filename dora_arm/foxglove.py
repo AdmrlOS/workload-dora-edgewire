@@ -60,6 +60,8 @@ def packing_tray(arm, blocks):
             billboard=True, font_size=.011, scale_invariant=False,
             color=dict(r=.92, g=.95, b=1., a=1.), text=str(i+1)))
     for item in blocks['items']:
+        if item.get('broken') is not None:  # absent from older takes
+            continue
         rgb = [v/255 for v in BLOCK_RGB[item['color']]]
         cubes.append(primitive(item['p'], [blocks['size']]*3, rgb))
 
@@ -131,7 +133,7 @@ def schema_fields():
     strings = dict(type='array', items=text)
     def fields(**props):
         return dict(type='object', properties=props)
-    cube = fields(id=integer, color=text, p=numbers, held=boolean, slot={'type': ['integer', 'null']})
+    cube = fields(id=integer, color=text, p=numbers, held=boolean, slot={'type': ['integer', 'null']}, broken={'type': ['number', 'null']})
     blocks = fields(revision=integer, ack=integer, error={'type': ['string', 'null']},
                     miss_pending=boolean, size=number, slots=dict(type='array', items=numbers),
                     items=dict(type='array', items=cube))

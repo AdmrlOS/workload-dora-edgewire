@@ -1,6 +1,6 @@
 # GEM arm demo with Dora and EdgeWire
 
-Give a simulated [GEM follower](https://joeclinton.me/gem/) a tray layout in plain English. Press Enter and watch the arm use two virtual cameras and a [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) to move and verify each cube. **All motion stays in the simulator.** The ARM64 image includes a local Qwen3 1.7B assistant. Packing works offline without a cloud key.
+Give a simulated [GEM follower](https://joeclinton.me/gem/) a tray layout in plain English. Press Enter and watch the arm use two virtual cameras and a [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) to move and verify each cube. **All motion stays in the simulator.** The ARM64 image includes a local Qwen3 4B assistant, Whisper speech recognition and a Piper voice. Packing works offline without a cloud key.
 
 ## Run an order
 
@@ -18,16 +18,36 @@ Enable **Preview first** before submitting to see the proposed slots and wait fo
 - Under **Recovery test**, choose **Miss first grasp** or **Move first block** before execution. Watch the arm retreat, rescan and retry. Only unpacked stock can be nudged. A persistent miss or failed placement check stops the task.
 - **Disconnect viewer** leaves an accepted task running on the Dora host. Choose **Reconnect** to see progress. Use **Take control** if the other viewer is idle. An unexecuted proposal expires after five minutes and requires the same operator session and layout. Plan again after reconnecting or changing the bench.
 
+### Voice
+
+Select **Mic** and speak. Recording ends about a second after you stop talking, and the command runs. “Shuffle the blocks” and “start over” restock the bench at any time.
+
+### Fist bump
+
+Say “fist bump” or “pound it”. The arm holds out its fist, bumps, and backs away with its fingers wiggling. It stays clear of the blocks.
+
+### Chaos
+
+Type or say “chaos” (or “go nuts”, “smash everything”). The simulated arm flails and shatters all eight blocks. **Stop** interrupts it. Say “clean up” or select **Shuffle blocks** to restock the bench. Only these exact phrases start it. The language model has no command for it, and **Preview first** still asks before anything breaks.
+
+### Spoken replies
+
+Enable **Speak replies** to hear an answer. Qwen words each reply from facts the planner has already checked. The [assistant](dora_arm/assistant.py) rejects a reply whose colours or counts do not match the tray, bench or plan, and falls back to fixed wording. Chaos always uses fixed lines. The reply shares the planner's cached prompt prefix, so it needs no second model or context. Motion starts without waiting for it. When the run ends, the arm announces the result that the cameras verified, or says that it had to stop. Only the viewer that started the run speaks.
+
 ### How planning works
 
 The dashboard sends up to 512 characters to the simulator host. [Local rules](dora_arm/goals.py) handle familiar wording. For other phrasing, the [local language model](dora_arm/local_llm.py) can propose a restricted tray command. Select **Always use LLM** to try Qwen on familiar requests too. The [assistant](dora_arm/assistant.py) checks the result against the four slots, available colours and quantities. Exact rules can correct a conflicting model answer. For unfamiliar phrasing, **Preview first** lets you check for a valid but unintended interpretation. The gateway sends only the fresh proposal ID and recovery option for execution in the same live simulator session.
 
 ### Read the performance stats
 
-Open **Stats** below the order field. To measure Qwen on a familiar request, enable **Always use LLM** and ask “What can you see?”. That checks inventory without moving the arm. Ordinary rule-based commands leave the last Qwen measurements unchanged. Shuffling starts a fresh scene and clears those measurements.
+The strip under the order field shows the latest request moving through each stage: **Listen** (Whisper), **Plan** (local rules or Qwen), **Reply** (Qwen), **Speak** (Piper), **Look** (block detector) and **Move** (inverse kinematics). A running stage pulses, and a failed one turns red. Look and Move add up over the order, so “3 in 120 ms” means three scans. Speaking overlaps with motion.
 
-- **Qwen output** measures tokens per second between the first and last generated tokens. Very short replies give noisy results. A dash means the runtime did not supply enough data for a measurement.
-- **Prompt** measures new input tokens per second. The expanded view lists cached tokens separately. **Model time** includes the complete local model request. **Planning time** covers the latest plan, including validation.
+Open **Stats** for a table of every model: Whisper, Qwen, Piper, the block detector, ACT and X-VLA. It lists where each one runs, calls since startup, the last time, the median of the last 32 calls speed and memory. Memory is the resident size of the model's own process on Linux. Jetson GPU buffers are not part of it. ACT and X-VLA report their GPU peak instead. Speech speed is audio seconds per processing second. ACT and X-VLA run only from the ball demo and policy comparison.
+
+To measure Qwen on a familiar request, enable **Always use LLM** and ask “What can you see?”. That checks inventory without moving the arm. Shuffling clears the last Qwen call but keeps the table.
+
+- **Qwen** measures tokens per second between the first and last generated tokens. Very short replies give noisy results. A dash means the runtime did not supply enough data for a measurement.
+- **Prompt speed** measures new input tokens per second and lists cached tokens separately. **Total time** includes the complete local model request. **Planning time** covers the latest plan, including validation.
 - **Vision** measures detection on the latest camera pair. **Feedback** measures the arm feedback topic on the host. **GPU** shows sampled host utilisation, which can miss brief detection work.
 - CPU use is expressed in busy cores. Memory includes cache charged to the workload. Both use Linux cgroup v2 counters when available.
 
@@ -75,7 +95,7 @@ The native preview can run standard commands with **Local rules** alone. To enab
 
 ```sh
 GEM_LLM_SERVER=/absolute/path/to/llama-server \
-GEM_LLM_MODEL=/absolute/path/to/Qwen3-1.7B-Q4_K_M.gguf \
+GEM_LLM_MODEL=/absolute/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 make simulate
 ```
 
@@ -113,7 +133,7 @@ The next hardware step is a calibrated driver in place of the simulator node. It
 
 ## Run the container locally
 
-The [ARM64 build](Dockerfile) downloads and verifies Qwen3 1.7B Q4_K_M, builds `llama-server` from pinned llama.cpp source and includes both in the image. The assistant runs on CPU over a private Unix socket. The running container needs no model download for packing.
+The [ARM64 build](Dockerfile) downloads and verifies Qwen3 4B Q4_K_M, Whisper base.en and the Piper voice. It builds `llama-server` and `whisper-server` from pinned source and includes everything in the image. The assistant runs on a provisioned Jetson GPU, or on CPU elsewhere, over a private Unix socket. The running container needs no model download for packing.
 
 ```sh
 docker buildx build --platform linux/arm64 --load -t dora-arm:local .

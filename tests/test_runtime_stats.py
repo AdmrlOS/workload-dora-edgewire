@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from dora_arm.gem import Skill
-from dora_arm.runtime_stats import ResourceSampler
+from dora_arm.runtime_stats import Trace, ResourceSampler
 from dora_arm.telemetry import Store
 
 
@@ -22,6 +22,15 @@ class ResourceTests(unittest.TestCase):
         self.now += seconds
         (self.root / 'cpu.stat').write_text(f'user_usec 37\nusage_usec {usage}\nsystem_usec 91\n')
         return self.sampler.sample()['cpu_pct']
+
+    def test_model_memory_reads_each_live_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '41').mkdir()
+            (root / '41/status').write_text('Name:\tllama-server\nVmRSS:\t  2621440 kB\nThreads:\t3\n')
+            trace = Trace({})
+            trace.pids.update(qwen=41, piper=42)
+            self.assertEqual(trace.memory(root), dict(qwen=2560.0))
 
     def test_cpu_tracks_busy_cores_across_variable_intervals(self):
         self.assertIsNone(self.measure(500))

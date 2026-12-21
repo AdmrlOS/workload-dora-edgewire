@@ -290,7 +290,7 @@ body:has(.camera.expanded){overflow:hidden}
 
 /* Keep the arm and both cameras visible with the performance row collapsed. */
 .performance{grid-column:1/-1;border-top:1px solid var(--rule);min-width:0}
-.performance summary{display:grid;grid-template-columns:auto 1.32fr 1.17fr 1.14fr 1fr .83fr 1.1fr;align-items:center;padding:9px 16px;gap:10px;list-style:none;cursor:pointer;background:#eeece4}
+.performance summary{display:grid;grid-template-columns:auto repeat(6,1fr);align-items:center;padding:9px 16px;gap:10px;list-style:none;cursor:pointer;background:#eeece4}
 .performance summary::-webkit-details-marker{display:none}
 .performance summary:hover{background:#e9e7de}
 .perf-toggle{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--blue);margin-right:7px}
@@ -309,6 +309,23 @@ body:has(.camera.expanded){overflow:hidden}
 .perf-detail dt{font-size:13px;color:var(--muted)}
 .perf-detail dd{margin:0;text-align:right;overflow-wrap:anywhere}
 #stat-hint{margin:0;padding:8px 18px;border-top:1px solid var(--rule);font-size:12px;color:var(--body)}
+.pipeline{grid-column:1/-1;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px}
+.pipeline[hidden]{display:none}
+.pipe-stage{position:relative;display:flex;align-items:baseline;gap:7px;min-width:0;padding:5px 9px;border:1px solid var(--rule);background:var(--card);font-size:12px;color:var(--muted);white-space:nowrap}
+.pipe-stage+.pipe-stage::before{content:'';position:absolute;right:100%;top:50%;width:14px;height:1px;margin-right:1px;background:var(--rule)}
+.pipe-stage b{color:var(--ink)}
+.pipe-stage>span{font:11px/1.4 var(--mono)}
+.pipe-stage>span:nth-child(2){overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pipe-stage>span:last-child{margin-left:auto;color:var(--ink)}
+.pipe-stage.done{border-color:#78b990;background:#edf7f1}
+.pipe-stage.failed{border-color:#a6382c;background:#f9ece8}
+.pipe-stage.active{border-color:var(--blue);background:#f0f4ff;animation:pipe 1s ease-in-out infinite alternate}
+@keyframes pipe{to{background:#d5dffc}}
+@media(prefers-reduced-motion:reduce){.pipe-stage.active{animation:none}}
+.perf-models{border-top:1px solid var(--rule);padding:4px 18px 10px}
+.perf-models :is(td,th){padding:6px 10px 6px 0}
+.perf-models td,.perf-models tbody th{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.perf-models tbody th{text-align:left;font-weight:600}
 @media(min-width:981px) and (max-height:880px){
  .performance summary{padding-block:6px}
 }
@@ -322,6 +339,10 @@ body:has(.camera.expanded){overflow:hidden}
  .perf-stat{flex-direction:column;gap:2px}
  .perf-detail>div{padding:10px 12px}
  .perf-detail dt{font-size:12px}
+}
+@media(max-width:1040px){
+ .pipeline{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+ .pipe-stage+.pipe-stage::before{display:none}
 }
 @media(max-width:800px){
  .performance summary{grid-template-columns:auto repeat(3,minmax(0,1fr));row-gap:8px}

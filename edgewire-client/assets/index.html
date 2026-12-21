@@ -54,17 +54,40 @@
   <details id="performance" class="performance">
     <summary>
       <span class="perf-toggle"><svg viewBox="0 0 18 16" width="18" height="16" aria-hidden="true"><path d="M1 9h4l3-7 3 12 3-7 1 2h2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>Stats</span>
-      <span class="perf-stat" title="Generation speed for the last completed Qwen call, after the first token">Qwen output <b id="stat-decode">—</b></span>
-      <span class="perf-stat" title="Prompt tokens processed per second, excluding cache hits">Prompt <b id="stat-prefill">—</b></span>
-      <span class="perf-stat" title="Elapsed time for the last local model request">Model time <b id="stat-llm-time">—</b></span>
+      <span class="perf-stat" title="Time to transcribe the last voice command">Whisper <b id="stat-stt">—</b></span>
+      <span class="perf-stat" title="Generation speed for the last completed Qwen call, after the first token">Qwen <b id="stat-decode">—</b></span>
+      <span class="perf-stat" title="Time to synthesise the last spoken reply">Piper <b id="stat-tts">—</b></span>
       <span class="perf-stat" title="Processing time for the last pair of simulated images">Vision <b id="stat-vision">—</b></span>
       <span class="perf-stat" title="GPU utilisation on the simulator host">GPU <b id="stat-gpu">—</b></span>
       <span class="perf-stat" title="Measured arm feedback rate on the simulator host">Feedback <b id="stat-feedback">—</b></span>
+      <span class="pipeline" id="model-pipeline" aria-label="Progress of the latest request" hidden>
+        <span class="pipe-stage" id="pipe-listen"><b>Listen</b><span id="pipe-listen-by">—</span><span id="pipe-listen-ms"></span></span>
+        <span class="pipe-stage" id="pipe-plan"><b>Plan</b><span id="pipe-plan-by">—</span><span id="pipe-plan-ms"></span></span>
+        <span class="pipe-stage" id="pipe-reply"><b>Reply</b><span id="pipe-reply-by">—</span><span id="pipe-reply-ms"></span></span>
+        <span class="pipe-stage" id="pipe-speak"><b>Speak</b><span id="pipe-speak-by">—</span><span id="pipe-speak-ms"></span></span>
+        <span class="pipe-stage" id="pipe-see"><b>Look</b><span id="pipe-see-by">—</span><span id="pipe-see-ms"></span></span>
+        <span class="pipe-stage" id="pipe-move"><b>Move</b><span id="pipe-move-by">—</span><span id="pipe-move-ms"></span></span>
+      </span>
     </summary>
+    <div class="table-wrap perf-models" id="perf-models" hidden>
+      <table>
+        <thead><tr><th>Model</th><th>Job</th><th>Runs on</th><th>Calls</th><th>Last</th><th>Typical</th><th>Speed</th><th title="Memory held by the model's own process. GPU buffers are extra, except for ACT and X-VLA, which report their GPU peak.">Memory</th></tr></thead>
+        <tbody>
+          <tr><th scope="row" id="perf-whisper-name">Whisper</th><td>Speech to text</td><td id="perf-whisper-on">—</td><td id="perf-whisper-calls">—</td><td id="perf-whisper-ms">—</td><td id="perf-whisper-p50">—</td><td id="perf-whisper-rate">—</td><td id="perf-whisper-mib">—</td></tr>
+          <tr><th scope="row" id="perf-qwen-name">Qwen3</th><td>Plans and replies</td><td id="perf-qwen-on">—</td><td id="perf-qwen-calls">—</td><td id="perf-qwen-ms">—</td><td id="perf-qwen-p50">—</td><td id="perf-qwen-rate">—</td><td id="perf-qwen-mib">—</td></tr>
+          <tr><th scope="row" id="perf-piper-name">Piper</th><td>Text to speech</td><td id="perf-piper-on">—</td><td id="perf-piper-calls">—</td><td id="perf-piper-ms">—</td><td id="perf-piper-p50">—</td><td id="perf-piper-rate">—</td><td id="perf-piper-mib">—</td></tr>
+          <tr><th scope="row" id="perf-vision-name">Block detector</th><td>Finds blocks in both cameras</td><td id="perf-vision-on">—</td><td id="perf-vision-calls">—</td><td id="perf-vision-ms">—</td><td id="perf-vision-p50">—</td><td id="perf-vision-rate">—</td><td id="perf-vision-mib">—</td></tr>
+          <tr><th scope="row" id="perf-act-name">ACT</th><td>Ball pickup</td><td id="perf-act-on">—</td><td id="perf-act-calls">—</td><td id="perf-act-ms">—</td><td id="perf-act-p50">—</td><td id="perf-act-rate">—</td><td id="perf-act-mib">—</td></tr>
+          <tr><th scope="row" id="perf-xvla-name">X-VLA</th><td>Stacking preview</td><td id="perf-xvla-on">—</td><td id="perf-xvla-calls">—</td><td id="perf-xvla-ms">—</td><td id="perf-xvla-p50">—</td><td id="perf-xvla-rate">—</td><td id="perf-xvla-mib">—</td></tr>
+        </tbody>
+      </table>
+    </div>
     <div class="perf-detail">
       <div>
         <h3>Last Qwen call</h3>
         <dl>
+          <div><dt>Total time</dt><dd id="stat-llm-time">—</dd></div>
+          <div><dt>Prompt speed</dt><dd id="stat-prefill">—</dd></div>
           <div><dt>New prompt tokens</dt><dd id="stat-in">—</dd></div>
           <div><dt>Cached tokens</dt><dd id="stat-cache">—</dd></div>
           <div><dt>Output tokens</dt><dd id="stat-out">—</dd></div>
@@ -80,14 +103,11 @@
           <div><dt>Qwen calls this scene</dt><dd id="stat-calls">—</dd></div>
           <div><dt>Vision processor</dt><dd id="stat-processor">—</dd></div>
           <div><dt>Verified moves</dt><dd id="stat-moves">—</dd></div>
-          <div><dt>Voice STT</dt><dd id="stat-stt">—</dd></div>
-          <div><dt>Voice TTS</dt><dd id="stat-tts">—</dd></div>
         </dl>
       </div>
       <div>
         <h3>Simulator workload</h3>
         <dl>
-          <div><dt>Model runtime</dt><dd id="stat-runtime">—</dd></div>
           <div><dt>CPU usage</dt><dd id="stat-cpu">—</dd></div>
           <div><dt>Memory used</dt><dd id="stat-memory">—</dd></div>
           <div><dt>Memory limit</dt><dd id="stat-limit">—</dd></div>

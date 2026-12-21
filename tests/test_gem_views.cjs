@@ -69,6 +69,16 @@ main.yaw+=1;main.draw();
 assert.equal(JSON.stringify(head.camera),before,'Orbiting is independent of both feeds');
 const blocks={slots,size:.03,items:slots.map((p,i)=>({slot:i,p:[...p,.015],color:'blue'}))};
 main.setState(survey,geometry,null,{blocks});
+{
+  // Shards leave the point of impact, land on the bench and stay there.
+  const drawn=[],block=main.block;
+  main.block=(frame,p,size)=>drawn.push(frame.slice(12,15).concat(size[0]));
+  for(const broken of [0,2])main.debris(main.I(),{id:broken,p:[.2,.1,.015],broken},.03,[1,0,0]);
+  main.block=block;
+  assert.equal(drawn.length,16);
+  assert(drawn.every(([x,y,z,side])=>z>=side/2-1e-9&&distance([x,y],[.2,.1])<.2));
+  assert(drawn.slice(8).every(([,,z,side])=>Math.abs(z-side/2)<1e-9));
+}
 for(const close of [false,true]){
   main.framePackingTray(close);main.draw();
   const projected=slots.map(p=>main.project([...p,.015]));

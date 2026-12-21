@@ -239,7 +239,7 @@ function receiveFeedback(feedback,now){
       for(const renderer of [view,pov,benchView])renderer?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
       cameraHealth();
       $('ball-state').textContent=blockScene?
-        (blockScene.items.some(b=>b.held)?'GRASPED':blockScene.items.filter(b=>b.slot!==null).length+' / 4 IN TRAY'):f.ball?(f.ball.held?'BALL GRASPED':f.ball.placed?'BALL PLACED':'BALL FREE'):'Physics requires the updated device workload';
+        (blockScene.items.some(b=>b.broken!=null)?blockScene.items.filter(b=>b.broken!=null).length+' SMASHED':blockScene.items.some(b=>b.held)?'GRASPED':blockScene.items.filter(b=>b.slot!==null).length+' / 4 IN TRAY'):f.ball?(f.ball.held?'BALL GRASPED':f.ball.placed?'BALL PLACED':'BALL FREE'):'Physics requires the updated device workload';
       $('task-status').textContent=ballReset?'Waiting for the simulator to reset the ball.':
         f.ball?.placed?'Placed. The ball is resting on the blue pad.':
         f.ball?.held?'Ball grasped. Lift and move over the blue pad.':

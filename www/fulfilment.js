@@ -11,6 +11,7 @@
   const examples=[text.value,'Put one yellow and two green blocks in the tray.',
     'Pack one of each colour.', 'Pack a blue block, then a red block, then a yellow block.'];
   let pending='',detached=false,stopping=false,pausing=false,previousScene='',lastRun='';
+  let spoken=null,awaiting='',speech=Promise.resolve();
   let proposal=null,lastSlots='',lastStock='',lastChat='',recording=null,voiceBusy=false;
   const set=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value;};
   function report(message=''){
@@ -27,7 +28,7 @@
   }
   function display(blocks,goal){
     const slots=blocks.slots.map((_,i)=>blocks.items.find(b=>b.slot===i)?.color||null);
-    const stock=colors.map(c=>blocks.items.filter(b=>b.color===c&&b.slot===null&&!b.held).length);
+    const stock=colors.map(c=>blocks.items.filter(b=>b.color===c&&b.slot===null&&!b.held&&b.broken==null).length);
     const key=JSON.stringify([slots,goal]);
     if(key!==lastSlots){
       lastSlots=key;
@@ -66,7 +67,7 @@
     for(const entry of list){
       const user=document.createElement('p'),reply=document.createElement('p'),meta=document.createElement('small');
       user.className='chat-user';reply.className='chat-reply';
-      user.textContent=entry.user;reply.textContent=entry.reply;
+      user.textContent=entry.user;reply.textContent=[entry.spoken||entry.reply,entry.done].filter(Boolean).join(' ');
       meta.textContent=[source(entry),entry.status].filter(Boolean).join(' · ');
       log.append(user,reply,meta);
     }
@@ -78,6 +79,37 @@
     displayValue(n,' ms',n>0&&n<100?1:0);
   const speed=n=>measured(n)&&n>0?displayValue(n,' tok/s',1):'—';
   const scaled=(n,divisor,unit)=>measured(n)?displayValue(n/divisor,unit,2):'—';
+  const rates={whisper:'× real time',qwen:' tok/s',piper:'× real time',vision:' images/s',act:' steps/s',xvla:' steps/s'};
+  const stages=['listen','plan','reply','speak','see','move'];
+  function modelStats(s,live){
+    const v=s?.voice,a=s?.assistant,policy=s?.metrics,perf=s?.perf;
+    $('perf-models').hidden=!perf;
+    $('model-pipeline').hidden=!s?.pipeline;
+    const standby=k=>s?.models?.includes(k)?policy?.model===k?policy.device:'Standby':'Not installed';
+    const on={whisper:v?.stt_runtime,qwen:a?.runtime,piper:v?.tts_available?'local CPU':'unavailable',
+      vision:s?.order?.vision?.device,act:standby('act'),xvla:standby('xvla')};
+    for(const [name,unit] of Object.entries(rates)){
+      const m=perf?.[name];
+      set('perf-'+name+'-on',live?on[name]||'—':'Disconnected');
+      set('perf-'+name+'-calls',displayValue(m?.calls??0));
+      set('perf-'+name+'-ms',milliseconds(m?.ms));
+      set('perf-'+name+'-p50',milliseconds(m?.p50));
+      set('perf-'+name+'-rate',m?.rate>0?displayValue(m.rate,unit,1):'—');
+      set('perf-'+name+'-mib',policy?.model===name&&policy.peak_mb?displayValue(policy.peak_mb,' MiB GPU'):
+        displayValue(live?s?.model_mib?.[name]:null,' MiB'));
+    }
+    if(v)set('perf-whisper-name',v.stt_model);
+    if(v)set('perf-piper-name',v.tts_voice);
+    if(a?.model)set('perf-qwen-name',a.model);
+    set('stat-stt',milliseconds(perf?.whisper?.ms));
+    set('stat-tts',milliseconds(perf?.piper?.ms));
+    for(const name of stages){
+      const stage=s?.pipeline?.[name],running=live&&stage?.status==='active';
+      $('pipe-'+name).className='pipe-stage '+(running?'active':stage?stage.status:'');
+      set('pipe-'+name+'-by',stage?.by||'—');
+      set('pipe-'+name+'-ms',!stage?'':running?'Running':(stage.n>1?stage.n+' in ':'')+milliseconds(stage.ms));
+    }
+  }
   function performanceStats(s,live){
     // A rule can answer without a model call. Keep the latest model sample
     // separate from the latest plan, including across viewer reconnects.
@@ -100,10 +132,7 @@
     set('stat-calls',displayValue(a?.llm_calls));
     set('stat-processor',vision?.device||'—');
     set('stat-moves',displayValue(s?.order?.completed));
-    const v=s?.voice;
-    set('stat-stt',v?.last_stt_ms!=null?milliseconds(v.last_stt_ms)+(v.stt_runtime?' · '+v.stt_runtime:''):v?.stt_available?v.stt_runtime:'—');
-    set('stat-tts',v?.last_tts_ms!=null?milliseconds(v.last_tts_ms):v?.tts_available?'Ready':'—');
-    set('stat-runtime',live?a?.runtime||'—':'Disconnected');
+    modelStats(s,live);
     set('stat-cpu',scaled(resources?.cpu_pct,100,' cores'));
     set('stat-memory',scaled(resources?.memory_mib,1024,' GiB'));
     set('stat-limit',scaled(resources?.limit_mib,1024,' GiB'));
@@ -150,16 +179,23 @@
       lastRun=s.run_id;proposal=null;report();text.value='';
     }
     if(!packing)stopping=pausing=false;
+    // Announce only the run this viewer started, once the device has checked it.
+    if(awaiting&&!active&&s?.run_id===awaiting&&order&&order.status!=='running'){
+      awaiting='';
+      if(['complete','failed'].includes(order.status)&&spoken?.turn&&voiceSpeak.checked)speakReply(spoken,true);
+    }
     const proposed=!active&&!!proposal?.id&&Array.isArray(proposal.goal);
     const paused=!active&&!!a?.can_resume;
-    const ready=idle&&owned&&!blocks.items.some(b=>b.held);
-    const goal=proposed?proposal.goal:packing||paused?order?.goal:null;
+    const smashed=blocks.items.some(b=>b.broken!=null),stunt=packing&&order?.stunt;
+    const ready=idle&&owned&&!smashed&&!blocks.items.some(b=>b.held);
+    const goal=stunt||['chaos','bump'].includes(proposal?.action)?null:proposed?proposal.goal:packing||paused?order?.goal:null;
     const filled=display(blocks,goal);
     const progress=order?.completed??order?.packed??0,total=order?.total??order?.items?.length;
     const hasText=!!text.value.trim();
-    const canPlan=ready&&!!a;
+    // After a mess, “clean up” still works. The device refuses anything else.
+    const canPlan=idle&&owned&&!!a;
     text.disabled=detached||!!pending||planning;
-    text.placeholder=packing?'Pause to give a different instruction':'Describe a task or ask about the tray';
+    text.placeholder=stunt?'Stop or wait for the arm to finish':smashed?'Say “clean up” for fresh blocks':packing?'Pause to give a different instruction':'Describe a task or ask about the tray';
     plan.hidden=!a;plan.disabled=!canPlan||!hasText;
     $('preview-option').hidden=!a;
     preview.disabled=!!pending||planning||packing;
@@ -180,7 +216,7 @@
     $('ask-plan').disabled=!ready||!hasText;
     for(const id of ['empty-tray','undo-order','observe-tray']){
       $(id).hidden=!a;
-      $(id).disabled=!canPlan||(id==='undo-order'&&!a?.can_undo)||(id==='empty-tray'&&!filled);
+      $(id).disabled=!ready||!a||(id==='undo-order'&&!a?.can_undo)||(id==='empty-tray'&&!filled);
     }
     $('recovery-option').hidden=packing;
     challenge.disabled=!ready;
@@ -189,13 +225,13 @@
     set('run-order',pending==='execute'?'Starting…':a?'Execute plan →':'Run order →');
     resume.hidden=!paused||proposed;
     resume.disabled=!ready;
-    pause.hidden=!packing||!a;
+    pause.hidden=!packing||!a||!!stunt;
     pause.disabled=!live||pausing||stopping||!!pending;
     set('pause-order',pausing?'Pausing…':'Pause');
     stop.hidden=!packing;
     stop.disabled=detached||stopping;
     set('stop-order',stopping?'Stopping…':'Stop');
-    $('live-challenges').hidden=!packing;
+    $('live-challenges').hidden=!packing||!!stunt;
     const queued=order?.queued&&order.queued!=='none';
     $('inject-miss').disabled=$('inject-nudge').disabled=!live||!!pending||pausing||stopping||!!queued;
     shuffle.disabled=!idle||!owned;
@@ -203,10 +239,10 @@
     link.disabled=!detached&&(!live||!!pending);
     const vision=order?.vision;
     set('order-stage',detached?'Viewer disconnected':!live?'Waiting for simulation':
-      !owned&&operatorBusy&&!active?'Another viewer has control':proposed?'Proposed tray':
+      !owned&&operatorBusy&&!active?'Another viewer has control':proposed?(goal?'Proposed tray':proposal.title+'?'):
       packing?s.stage:paused?'Paused':order?s.stage:'Live tray');
-    set('order-count',proposed?goal.filter(Boolean).length+' / 4 planned':
-      order&&total!=null?progress+' / '+total+' moves':filled+' / 4 filled');
+    set('order-count',proposed?(goal?goal.filter(Boolean).length+' / 4 planned':''):
+      order&&total!=null?progress+' / '+total+({chaos:' smashed',bump:' bumped'}[order.stunt]||' moves'):filled+' / 4 filled');
     set('order-metrics',detached?'Tasks continue on the device':
       proposed?'Review the tray before executing.':order?[vision?vision.device+' · '+vision.ms+' ms':'Local',
         order.scans+' scans',order.retries+(order.retries===1?' retry':' retries'),s.seconds?s.seconds+' s':''].filter(Boolean).join(' · '):
@@ -219,6 +255,7 @@
     set('plan-title',detached?'Reconnect to see the latest progress.':planning?'':packing?
       (pausing?'Pausing after the current move.':queued?'Recovery test queued.':order.title||'Running on the device.'):
       proposal?proposal.title:paused?'Continue or enter a different task.':
+      smashed?'Say “clean up” or select Shuffle blocks.':
       blocks.items.some(b=>b.held)?'Release the block or shuffle to restart.':
       !a?'This device supports direct packing orders.':
       preview.checked?'Review the tray before executing.':'Press Enter to run in the simulator.');
@@ -236,35 +273,44 @@
       if(previousScene!==scene)return;
       if(data.op==='plan'){
         const shouldSpeak=voiceSpeak.checked&&result.title&&current?.gem?.voice?.tts_available;
-        if(!result.id){
+        const restock=result.action==='shuffle';
+        if(!result.id&&(!restock||review)){
           proposal=result;
-          if(shouldSpeak)speakReply(result.title);
+          if(shouldSpeak)speakReply(result);
           return;
         }
         // The device checks the one-use ID, operator, scene, stock and reach.
         // Fail closed on a changed connection or an unexpected model response.
-        if(!['goal','undo','restore','resume'].includes(result.action)||
+        if(!restock&&(!['goal','undo','restore','resume','chaos','bump'].includes(result.action)||
            !Array.isArray(result.goal)||result.goal.length!==4||
            !result.goal.every(c=>c===null||colors.includes(c))||
-           typeof result.id!=='string')throw Error('Unexpected plan. Try again with Preview first.');
+           typeof result.id!=='string'))throw Error('Unexpected plan. Try again with Preview first.');
         if(detached||!simulationLive()||!owned||!session||session!==operator||boot!==startedAtBoot||
            blockScene?.revision!==revision||current.arm.simulated!==true||current.gem.active||
            current.gem.busy||latestFeedback?.stop_latched||demo||held||ballReset||
            preview.checked!==review||text.value.trim()!==data.instruction)
           throw Error('The simulator or request changed. Submit again to run.');
+        if(restock){
+          if(shouldSpeak)speakReply(result);
+          pending='scene';text.value='';update();
+          await request({op:'scene',action:'shuffle'});
+          return;
+        }
         if(review){
           proposal={...result,operator};
-          if(shouldSpeak)speakReply(result.title);
+          if(shouldSpeak)speakReply(result);
           return;
         }
         pending='execute';update();
-        await request({op:'execute',id:result.id,challenge:recovery});
+        awaiting=(await request({op:'execute',id:result.id,challenge:recovery})).id;spoken=result;
         if(previousScene!==scene)return;
-        if(shouldSpeak)speakReply(result.title);
+        if(shouldSpeak)speakReply(result);
       }
       if(data.op==='pause'){
         pausing=true;
       }else if(['pack','execute','resume'].includes(pending)){
+        if(data.op==='execute')spoken=proposal;
+        if(data.op!=='plan')awaiting=result.id;
         proposal=null;challenge.value='none';
       }
     }catch(e){
@@ -346,24 +392,39 @@
     for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
     return btoa(bin);
   }
-  async function speakReply(replyText){
+  // The device words the reply. Older devices read out the title instead.
+  // Replies queue, so a result never talks over the reply before it.
+  const speakReply=(reply,done=false)=>{speech=speech.then(()=>playReply(reply,done));};
+  async function playReply({turn,title},done){
     try{
-      const res=await request({op:'speak',text:replyText});
+      const res=await request({op:'speak',turn,text:title,...(done?{done}:{})});
       if(!res?.wav||typeof Audio==='undefined')return;
       const bin=atob(res.wav),bytes=new Uint8Array(bin.length);
       for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
       const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
       const audio=new Audio(url);
-      audio.onended=audio.onerror=()=>URL.revokeObjectURL(url);
-      audio.play().catch(()=>URL.revokeObjectURL(url));
+      await new Promise(end=>{audio.onended=audio.onerror=audio.onpause=end;audio.play().catch(end);});
+      URL.revokeObjectURL(url);
     }catch{}
   }
-  async function stopVoice(){
+  // End the clip about a second after the speaker does. The noise floor drops
+  // at once and rises slowly, so a noisy room raises the bar for speech.
+  function endpointer(){
+    let floor=Infinity,heard=0,quiet=0,elapsed=0;
+    return(samples,rate)=>{
+      const seconds=samples.length/rate,level=Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length);
+      floor=level<floor?level:floor+(level-floor)*.02;elapsed+=seconds;
+      if(level>Math.max(.01,3*floor)){heard+=seconds;quiet=0;}else quiet+=seconds;
+      return heard>=.2?quiet>=1.1||elapsed>=14?'done':'':elapsed>=8?'silent':'';
+    };
+  }
+  async function stopVoice(discard=false){
     if(!recording)return;
-    const r=recording;recording=null;voiceBusy=true;report('Transcribing locally…');update();
+    const r=recording;recording=null;voiceBusy=true;report(discard?'':'Transcribing locally…');update();
     try{
       r.proc.disconnect();r.src.disconnect();r.stream.getTracks().forEach(t=>t.stop());
       await r.ctx.close();
+      if(discard)throw Error('Did not hear anything. Select Mic to try again.');
       if(!r.chunks.length)throw Error('No audio recorded.');
       const wav=encodeWav16k(r.chunks,r.rate);
       const res=await request({op:'transcribe',wav});
@@ -382,14 +443,16 @@
       const stream=await navigator.mediaDevices.getUserMedia({audio:true});
       const Ctx=window.AudioContext||window.webkitAudioContext,ctx=new Ctx();
       const src=ctx.createMediaStreamSource(stream),proc=ctx.createScriptProcessor(4096,1,1);
-      const chunks=[];
+      const chunks=[],ended=endpointer();
       proc.onaudioprocess=e=>{
-        if(chunks.length*4096/ctx.sampleRate<14)chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-        else stopVoice();
+        const samples=new Float32Array(e.inputBuffer.getChannelData(0));
+        chunks.push(samples);
+        const end=ended(samples,ctx.sampleRate);
+        if(end)stopVoice(end==='silent');
       };
       src.connect(proc);proc.connect(ctx.destination);
       recording={stream,ctx,src,proc,chunks,rate:ctx.sampleRate};
-      report('Listening… press Stop when done.');update();
+      report('Listening… just stop talking when you are done.');update();
     }catch(e){report('Microphone unavailable: '+(e.message||'permission denied'));}
   };
   $('chat-open').onclick=()=>{chat.showModal();$('chat-log').scrollTop=$('chat-log').scrollHeight;};

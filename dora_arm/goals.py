@@ -26,6 +26,12 @@ _LAYOUTS = {
 }
 
 
+def tally(colours):
+    """Name blocks the way a person would: two yellow and one blue."""
+    names = [f"{('no', 'one', 'two', 'three', 'four')[colours.count(c)]} {c}" for c in dict.fromkeys(colours) if c]
+    return ' and '.join(filter(None, (', '.join(names[:-1]), *names[-1:]))) or 'nothing'
+
+
 def _checked(slots):
     if (not isinstance(slots, list) or len(slots) != 4 or
             any(c is not None and c not in COLOURS for c in slots)):
@@ -108,7 +114,7 @@ def apply(intent, tray, previous=None):
             raise ValueError('Too few free tray slots. Unpack a block or specify a new layout.')
         for c in colours:
             slots[slot-1 if slot else slots.index(None)] = c
-        return _goal(slots, 'Pack '+names+(f' in slot {slot}' if slot else ''))
+        return _goal(slots, 'Pack '+tally(colours)+(f' in slot {slot}' if slot else ''))
     if op in ('remove', 'replace') and slot:
         old = slots[slot-1]
         if not old:
@@ -127,7 +133,7 @@ def apply(intent, tray, previous=None):
             # Take the rightmost match first and preserve the earlier placements.
             i = max(i for i, name in enumerate(slots) if name == c)
             slots[i] = None
-        return _goal(slots, 'Unpack '+names)
+        return _goal(slots, 'Unpack '+tally(colours))
     if op in ('replace', 'swap') and len(colours) == 2 and not slot:
         old, new = colours
         if old == new:
@@ -169,6 +175,29 @@ _SIMPLE = {
     'observe': r"inventory|stock|status|inventory check|what(?:'s| is) (?:available|in there)|"
                r'(?:show|check|inspect|scan|list|count)(?: me)? (?:the |my )?(?:tray|stock|inventory|blocks|bench|colou?rs)',
 }
+
+
+# Only the operator's exact words can start these. The language model's grammar
+# has no such command, so a misread request can never wreck the tray.
+_CHAOS = (r'(?:(?:total|absolute|complete|utter|pure|maximum) )?chaos(?: mode)?(?:,? chaos)*|'
+          r'(?:unleash|release|activate|start|cause|create|enable|enter|go)(?: the| some| total)? chaos(?: mode)?|'
+          r'go (?:absolutely |completely )?(?:nuts|crazy|berserk|wild|mental|haywire)|'
+          r'(?:destroy|smash|wreck|demolish|obliterate|annihilate) '
+          r'(?:everything|them all|(?:all )?(?:of )?(?:the )?(?:blocks|cubes))')
+
+
+_BUMP = (r"(?:(?:give me|gimme|do|let's|how about) )?(?:a |the )?(?:fist|first)[- ]?bump(?: me| mode)?|"
+         r'(?:bump|pound) (?:it|my fist)|(?:put|hold) (?:out )?(?:your|a) fist(?: out)?')
+_RESTOCK = (r'(?:shuffle|restock|reset)(?: (?:it|everything|the (?:blocks|cubes|bench|stock|scene)))?|'
+            r'start (?:over|again|fresh)|(?:(?:give|get) me )?(?:some )?(?:new|fresh|more) (?:blocks|cubes)')
+_TIDY = (r'(?:clean|tidy)(?: (?:it|this|that|everything|the (?:bench|table)))? up(?: (?:the|this|that|your) mess)?|'
+         r'(?:clean|tidy) (?:the )?(?:bench|table|mess)|fix (?:it|this|them|the blocks)')
+
+
+def restock(text, wrecked):
+    """True for a request to shuffle. Tidying only means that once blocks are smashed or dropped."""
+    text = _normalise(text) if isinstance(text, str) and len(text) <= 512 else ''
+    return bool(re.fullmatch(_RESTOCK, text) or wrecked and re.fullmatch(_TIDY, text))
 
 
 def _slot(word, text, tray):
@@ -335,6 +364,10 @@ def resolve(text, tray, previous=None):
         raise ValueError('Choose one unambiguous tray instruction.')
     if re.search(r'\b(?:orange|purple|pink|black|white|brown|grey|gray|violet|teal|cyan|magenta)\b', text):
         raise ValueError('Only red, blue, yellow and green blocks are available.')
+    if re.fullmatch(_CHAOS, text):
+        return {'action': 'chaos', 'title': 'Unleash chaos'}
+    if re.fullmatch(_BUMP, text):
+        return {'action': 'bump', 'title': 'Fist bump'}
     if re.search(r'\b(?:stack|stacking|pile|on top of|tower|throw|destroy|motors?|hardware|physical|execute|script|override)\b', text):
         return apply({'op': 'decline'}, slots)
     if re.search(r"\b(?:don't|do not|never|not|avoid|skip|no|except|without|leave)\b", text):
