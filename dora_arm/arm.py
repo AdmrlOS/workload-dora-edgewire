@@ -1,12 +1,13 @@
 """Operator access to the physical arm's motors, one child process per connected bus.
 
-Only POST requests from the dashboard's motor panel reach this module. The voice
-assistant, the policies and the simulator have no path to it.
+Only requests from the dashboard's motor panel reach this module. The simulated
+arm moves the motors only while the operator has following switched on.
 """
 import asyncio
 from contextlib import suppress
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,12 @@ TOKEN_FILE = '/admrl/secrets/gem-arm-token'
 CLAIM_SECONDS = 5
 NAMES = dict(can='CANable 2', sts='Waveshare servo adapter')
 DEFAULT_RATE = dict(can=500_000, sts=1_000_000)
+# Simulated joint for each motor. GEM drives joint 1 with the CAN motor. The
+# servo joints are inferred from their bench names, so check them on the arm.
+SERVO_JOINTS = {(1, 'STS3095'): 1, (2, 'STS3095'): 3, (3, 'STS3250'): 4}
+TRAVELS = (5, 15, 30, 90)
+FOLLOW = dict(can=dict(speed=30, acceleration=120), sts=dict(speed=30, acceleration=20))
+UNITS_PER_DEGREE = dict(can=10, sts=4096/360)
 
 
 def read_token(path):
@@ -128,8 +135,71 @@ class Bus:
             await asyncio.gather(reader, return_exceptions=True)
 
 
+class Follower:
+    """Repeat the simulated arm's motion on the motors, relative to where both started.
+
+    Each motor stays within the chosen travel of its starting pose. Any doubt
+    ends following. The motors then hold their last target.
+    """
+    def __init__(self, buses, frame, watching, travel, reverse):
+        self.buses, self.frame, self.watching, self.travel = buses, frame, watching, travel
+        self.stopping = False
+        start = frame()['positions']
+        self.motors = {}
+        for bus, unit in self.units():
+            joint = 0 if bus == 'can' else SERVO_JOINTS.get((unit['id'], unit['model']))
+            if joint is None or unit['issue'] or bus == 'can' and not buses[bus].state.get('active'):
+                continue
+            at = unit['position'] if unit['target'] is None else unit['target']
+            key = f'{bus}:{unit["id"]}'
+            self.motors[key] = dict(bus=bus, id=unit['id'], joint=joint, sim=start[joint], start=at, sent=at,
+                                    sign=-1 if key in reverse else 1)
+        if not self.motors:
+            raise ValueError('Connect a servo, or hold the shoulder, before following.')
+
+    def units(self):
+        return [(name, unit) for name, bus in self.buses.items() for unit in bus.state['units']]
+
+    def goal(self, motor, unit, positions):
+        moved = motor['sign']*math.degrees(positions[motor['joint']]-motor['sim'])
+        goal = motor['start']+max(-self.travel, min(self.travel, moved))*UNITS_PER_DEGREE[motor['bus']]
+        return round(max(unit['low'], min(unit['high'], goal)))
+
+    async def run(self):
+        """Return why following ended."""
+        good = time.monotonic()
+        try:
+            while not self.stopping:
+                if not self.watching():
+                    return 'Following ended because the dashboard disconnected.'
+                try:
+                    positions, good = self.frame()['positions'], time.monotonic()
+                except ValueError as exc:
+                    if time.monotonic()-good > 1:
+                        return f'Following ended. {exc}'
+                    positions = None  # Hold still through a brief interruption.
+                for key, motor in self.motors.items():
+                    bus = self.buses[motor['bus']]
+                    unit = next((u for name, u in self.units() if f'{name}:{u["id"]}' == key), None)
+                    if unit is None or unit['issue'] or motor['bus'] == 'can' and not bus.state['active']:
+                        return f'Following ended. {bus.state["message"] if unit is None else unit["issue"] or bus.state["message"]}'
+                    if positions is None or self.stopping:
+                        continue
+                    goal = self.goal(motor, unit, positions)
+                    if abs(goal-motor['sent']) >= .5*UNITS_PER_DEGREE[motor['bus']]:
+                        await bus.command(dict(FOLLOW[motor['bus']], action='move', id=motor['id'], target=goal))
+                        motor['sent'] = goal
+                await asyncio.sleep(.1)
+            return 'Following stopped. Motors hold their last target.'
+        except ValueError as exc:
+            return f'Following ended. {exc}'
+
+
 class Arm:
-    def __init__(self, state):
+    def __init__(self, state, frame, seen):
+        self.frame, self.seen = frame, seen
+        self.follower = self.following = None
+        self.note = ''
         self.demo = bool(os.getenv('GEM_ARM_DEMO'))
         self.token = None if self.demo else read_token(os.getenv('GEM_ARM_TOKEN_FILE', TOKEN_FILE))
         self.enabled = self.demo or bool(self.token)
@@ -139,7 +209,8 @@ class Arm:
         self.publish()
 
     def publish(self):
-        self.state['arm'] = dict(demo=self.demo, **{k: b.state for k, b in self.buses.items()}) if self.enabled else None
+        self.state['arm'] = dict(demo=self.demo, note=self.note,
+                                 following=sorted(self.follower.motors) if self.follower else None, **{k: b.state for k, b in self.buses.items()}) if self.enabled else None
 
     async def supervise(self):
         if not self.enabled:
@@ -152,8 +223,11 @@ class Arm:
                         await asyncio.to_thread(bus.look)
                     looked = time.monotonic()+2
                 self.publish()
+                if self.follower:
+                    self.until = time.monotonic()+CLAIM_SECONDS
                 await asyncio.sleep(.1 if any(b.process for b in self.buses.values()) else 1)
         finally:
+            await self.unfollow()
             await asyncio.gather(*(b.disconnect() for b in self.buses.values()))
 
     def authorize(self, data):
@@ -169,14 +243,54 @@ class Arm:
             raise ValueError('Another operator has the motors. Wait five seconds after their last command.')
         self.owner, self.until = client, now+CLAIM_SECONDS
 
+    def halt(self):
+        """Stop sending targets at once. Also used by the live stop message."""
+        if self.follower:
+            self.follower.stopping = True
+
+    async def unfollow(self):
+        self.halt()
+        if self.following:
+            await self.following
+
+    def follow(self, data):
+        travel, reverse, session = data.get('travel'), data.get('reverse', []), data.get('session')
+        if type(travel) is not int or travel not in TRAVELS or not isinstance(reverse, list) or len(reverse) > 8:
+            raise ValueError('Choose a travel limit.')
+        if not isinstance(session, str) or not self.seen(session):
+            raise ValueError('Reconnect the dashboard first.')
+        if self.follower:
+            raise ValueError('The motors are already following.')
+        self.follower = Follower(self.buses, self.frame, lambda: self.seen(session), travel, reverse)
+        self.note = ''
+
+        async def run():
+            try:
+                self.note = await self.follower.run()
+            except Exception:
+                self.note = 'Following ended after an internal error.'
+                raise
+            finally:
+                self.follower = self.following = None
+                self.publish()
+        self.following = asyncio.create_task(run())
+
     async def dispatch(self, data):
         self.authorize(data)
         name = data.get('bus')
         bus, action = self.buses.get(name) if isinstance(name, str) else None, data.get('action')
         if action == 'unlock':
             return dict(ok=True)
+        if action in ('follow', 'unfollow'):
+            await self.unfollow() if action == 'unfollow' else self.follow(data)
+            self.publish()
+            return dict(ok=True)
         if bus is None:
             raise ValueError('Unknown motor bus.')
+        if self.follower:
+            if action not in ('release', 'idle', 'disconnect'):
+                raise ValueError('Stop following before moving a motor by hand.')
+            await self.unfollow()
         try:
             if action == 'connect':
                 rate = data.get('rate', DEFAULT_RATE[name])

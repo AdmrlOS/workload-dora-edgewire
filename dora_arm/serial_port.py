@@ -10,7 +10,8 @@ import termios
 import time
 
 # CANable 2 running SLCAN firmware b158aa7, and WCH chips as on the Waveshare
-# Bus Servo Adapter (A). Any other adapter is never opened or probed.
+# Bus Servo Adapter (A). Many ESP32 boards use the same WCH chips and look identical
+# here. Nothing is opened until the operator connects, and never if two match.
 ADAPTERS = dict(can=('16d0', '117e', 'CANable2 b158aa7'), sts=('1a86', None, ''))
 
 

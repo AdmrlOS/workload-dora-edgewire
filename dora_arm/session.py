@@ -18,11 +18,13 @@ class ControlSession:
         token = secrets.token_urlsafe(16)
         self.challenges.append((token, self.clock()+0.45))
         self.sequence += 1
+        self.store.watch(self.id)
         return dict(type='state', state=self.store.snapshot(), session_id=self.id,
                     freshness_token=token, operator=self.gate.status(self.id), session_sequence=self.sequence)
 
     def close(self):
         self.gate.release(self.id)
+        self.store.viewers.pop(self.id, None)
         self.sequence += 1
         if self.on_command: self.on_command()
 

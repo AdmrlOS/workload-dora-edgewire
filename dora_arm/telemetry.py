@@ -1,5 +1,6 @@
 """Dora observations. Rendering and round-trip measurement consume driver feedback."""
 import copy
+import math
 import os
 import threading
 import time
@@ -24,6 +25,7 @@ class Store:
         self.lock, self.clock = threading.Lock(), clock
         self.boot_id = boot_id or os.environ.get('DEMO_BOOT_ID') or str(uuid.uuid4())
         self.gem = {}
+        self.viewers = {}
         self.revision = revision or os.environ.get('IMAGE_REVISION','development')
         self.started, self.sequence = clock(), 0
         self.values = {}
@@ -35,6 +37,14 @@ class Store:
             self.values[topic] = value
             self.counts[topic] += 1
             self.times[topic].append(self.clock() if sampled_at is None else sampled_at)
+
+    def watch(self, session):
+        """Note that a control session was just served, and forget the ones that ended."""
+        now = self.clock()
+        self.viewers = {k: at for k, at in self.viewers.items() if now-at < 1} | {session: now}
+
+    def watched(self, session):
+        return self.clock()-self.viewers.get(session, -math.inf) < 1
 
     def advance(self):
         with self.lock: self.sequence += 1

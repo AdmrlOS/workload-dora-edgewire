@@ -1,5 +1,6 @@
 """Physical motor control, against simulated motors and pseudo-terminals. No adapter is opened."""
 import asyncio
+import math
 import os
 from pathlib import Path
 import pty
@@ -12,9 +13,12 @@ from unittest.mock import AsyncMock, patch
 
 from dora_arm import arm, serial_port, shoulder
 from dora_arm.arm_demo import DemoDrive, DemoServos
+from dora_arm.control import ControlGate
 from dora_arm.serial_port import ArmError
 from dora_arm.servo_bus import ServoBus, ServoPort, packet
+from dora_arm.session import ControlSession
 from dora_arm.shoulder import CANable, Shoulder
+from dora_arm.telemetry import Store
 
 yes = lambda: True
 MOVE = dict(target=2100, speed=30, acceleration=20)
@@ -225,11 +229,13 @@ class SerialTests(unittest.TestCase):
 
 class AccessTests(unittest.IsolatedAsyncioTestCase):
     CLIENT = 'a'*32
+    viewer = 'v'
+    pose = [0.]*8
 
     def make(self, **env):
         env = dict(dict(GEM_ARM_DEMO='', GEM_ARM_TOKEN_FILE='/nonexistent'), **env)
         with patch.dict(os.environ, env):
-            return arm.Arm({})
+            return arm.Arm({}, lambda: dict(positions=self.pose), lambda session: session == self.viewer)
 
     async def ask(self, control, action, bus=None, client=CLIENT, **fields):
         return await control.dispatch(dict(op='arm', action=action, bus=bus, client=client, **fields))
@@ -277,6 +283,90 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         await self.ask(control, 'disconnect', 'sts')
         self.assertIsNotNone(process.returncode)
         self.assertFalse(control.state['arm']['sts']['connected'])
+
+    async def following(self, travel=15, **fields):
+        control = self.make(GEM_ARM_DEMO='1')
+        self.addAsyncCleanup(control.buses['sts'].disconnect)
+        self.addAsyncCleanup(control.unfollow)
+        self.pose = [0.]*8
+        await self.ask(control, 'connect', 'sts')
+        self.start = self.positions(control)
+        await self.ask(control, 'follow', travel=travel, session='v', **fields)
+        return control
+
+    def positions(self, control):
+        return [u['position'] for u in control.buses['sts'].state['units']]
+
+    def moved(self, control):
+        return [round((b-a)*360/4096) for a, b in zip(self.start, self.positions(control))]
+
+    async def test_motors_follow_the_simulator_within_the_travel_limit(self):
+        control = await self.following(reverse=['sts:2'])
+        await asyncio.sleep(.2)
+        self.assertFalse(any(u['torque'] for u in control.buses['sts'].state['units']))
+        ten = math.radians(10)
+        self.pose = [0, ten, 0, ten, 9, 0, 0, 0]
+        await asyncio.sleep(.4)
+        self.assertEqual(self.moved(control), [10, -10, 15])
+        with self.assertRaisesRegex(ValueError, 'Stop following'):
+            await self.ask(control, 'move', 'sts', id=1, **MOVE)
+        await self.ask(control, 'unfollow')
+        self.pose = [0.]*8
+        await asyncio.sleep(.3)
+        self.assertEqual(self.moved(control), [10, -10, 15])
+
+    async def test_following_ends_when_the_link_the_simulator_or_a_motor_is_lost(self):
+        def no_feedback():
+            raise ValueError('Simulator lost')
+        for reason, breaks in [
+                ('dashboard disconnected', lambda c: setattr(self, 'viewer', None)),
+                ('Simulator lost', lambda c: setattr(c.follower, 'frame', no_feedback)),
+                ('stopped', lambda c: c.buses['sts'].process.kill()),
+                ('Motors hold', lambda c: c.halt())]:
+            with self.subTest(reason=reason):
+                self.viewer = 'v'
+                control = await self.following()
+                breaks(control)
+                self.pose = [1.]*8
+                async with asyncio.timeout(3):
+                    await control.following
+                self.assertIn(reason, control.note)
+                self.assertIsNone(control.state['arm']['following'])
+                if control.buses['sts'].process:
+                    self.assertEqual(self.moved(control), [0, 0, 0])
+
+    async def test_release_ends_following_first(self):
+        control = await self.following()
+        self.pose = [.1]*8
+        await asyncio.sleep(.3)
+        await self.ask(control, 'release', 'sts', id=1)
+        self.pose = [.2]*8
+        await asyncio.sleep(.3)
+        self.assertIsNone(control.follower)
+        self.assertFalse(control.buses['sts'].state['units'][0]['torque'])
+
+    async def test_following_refuses_bad_limits_and_no_motors(self):
+        control = self.make(GEM_ARM_DEMO='1')
+        for travel in (0, 91, 15., True, None):
+            with self.assertRaisesRegex(ValueError, 'travel'):
+                await self.ask(control, 'follow', travel=travel, session='v')
+        with self.assertRaisesRegex(ValueError, 'Reconnect'):
+            await self.ask(control, 'follow', travel=5, session='other')
+        with self.assertRaisesRegex(ValueError, 'Connect a servo'):
+            await self.ask(control, 'follow', travel=5, session='v')
+
+    async def test_only_a_live_session_counts_as_watching(self):
+        now = [10.]
+        store = Store('boot', 'test', lambda: now[0])
+        session = ControlSession(store, ControlGate(lambda: now[0]))
+        self.assertFalse(store.watched(session.id))
+        session.state()
+        self.assertTrue(store.watched(session.id))
+        now[0] += 1.1
+        self.assertFalse(store.watched(session.id))
+        session.state()
+        session.close()
+        self.assertFalse(store.watched(session.id))
 
     async def test_a_dead_motor_process_is_reported_and_never_restarted(self):
         control = self.make(GEM_ARM_DEMO='1')

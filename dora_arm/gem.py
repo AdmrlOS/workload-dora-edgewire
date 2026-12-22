@@ -73,7 +73,7 @@ class Skill:
         self.trace = Trace(self.state)
         self.assistant = Assistant(self)
         self.voice = LocalVoice(self.state, self.trace)
-        self.arm = Arm(self.state)
+        self.arm = Arm(self.state, self.frame, store.watched)
         store.gem = self.state
         store.stop_skill = self.stop
 
@@ -88,6 +88,9 @@ class Skill:
         return f
 
     def stop(self, run_id):
+        if run_id == 'arm':
+            self.arm.halt()
+            return
         if self.running and not self.running.done() and self.state['active'] and run_id == self.state.get('run_id'):
             self.running.cancel()
 

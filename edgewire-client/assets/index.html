@@ -191,11 +191,17 @@
 </section>
 <section id="motors" class="motors" aria-labelledby="motors-heading" hidden>
   <div class="packing-head"><h2 id="motors-heading">Physical arm</h2><span id="motors-mode" class="badge"></span></div>
-  <p class="note">Manual control of the arm's motors, one joint at a time. The assistant and the simulator above cannot move them. Support the arm and keep the power cutoff in reach. Closing this page or disconnecting does not stop a move or release torque.</p>
+  <p class="note">Control the arm's motors by hand, or let them follow the simulated arm above. No camera is needed: the simulator draws its own. Support the arm and keep the power cutoff in reach. Closing this page or disconnecting does not stop a move or release torque.</p>
   <form id="motors-unlock" hidden>
     <input type="password" id="motors-token" aria-label="Motor access token" placeholder="Motor access token" autocomplete="off" required>
     <button class="primary">Unlock</button>
   </form>
+  <div id="motor-follow" class="motor-settings" hidden>
+    <button id="follow-start" type="button">Follow the simulator</button>
+    <label class="motor-limit">Travel <select id="follow-travel"><option value="5">±5°</option><option value="15">±15°</option><option value="30">±30°</option><option value="90">±90°</option></select></label>
+    <details><summary>Reverse a motor</summary><span id="follow-reverse"></span></details>
+    <span id="follow-status" role="status"></span>
+  </div>
   <div id="motor-buses" hidden></div>
   <p id="motors-notice" class="note" role="alert" hidden></p>
 </section>

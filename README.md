@@ -133,7 +133,7 @@ The camera entries in `GEOMETRY` contain estimated optical centres in metres, fo
 
 ## Control the physical motors
 
-The dashboard's **Physical arm** panel moves four motors by hand, one joint at a time. The assistant, the policies and the simulator cannot reach them, because the simulated GEM and these motors share no calibration.
+The dashboard's **Physical arm** panel moves four motors by hand, or lets them [follow the simulator](#follow-the-simulator). No camera is needed. The simulated GEM and these motors share no calibration.
 
 | Bus | USB adapter | Motors |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ It is off by default. To enable it on a device:
 
 1. Create a token of at least 32 characters, for example with `openssl rand -hex 24`.
 2. Upload it as a secret file at `/admrl/secrets/gem-arm-token`, then restart the workload. This also gives the service access to serial ports.
-3. Plug in the USB adapters, now or later. The panel shows when each one is found. Motor power is separate: USB carries only data.
+3. Plug in the USB adapters, now or later. The panel shows when each one is found. Many ESP32 boards use the same USB chip as the servo adapter, so keep them off this device. Motor power is separate: USB carries only data.
 4. Support the arm, keep the power cutoff in reach, enter the token and connect one bus at a time. Connecting only reads.
 
 The shoulder needs **Hold here** before it moves, and that pose becomes 0°. A servo switches torque on with its first move. Drag a handle or use the arrow keys. A click elsewhere on the track does nothing.
@@ -156,6 +156,27 @@ The shoulder needs **Hold here** before it moves, and that pose becomes 0°. A s
 - Servo IDs cannot be changed here. Assign them on the bench first.
 
 `scripts/simulate.py` shows the same panel with simulated motors.
+
+### Follow the simulator
+
+Test real motors against the virtual bench before the arm is finished. The simulator keeps drawing its own cameras and blocks. Connected motors copy the simulated arm's motion, whether it comes from an order, a voice request or manual driving.
+
+1. Leave the motors off the arm, or support the arm with nothing in reach.
+2. Connect the servos. For the shoulder, connect CAN and choose **Hold here**.
+3. Choose a travel limit, starting at ±5°, then **Follow the simulator**.
+
+Motion is relative to where each motor was at that moment and never leaves the travel limit or the servo's own limits. Motors move at up to 30°/s, so they lag behind fast moves. This limits each motor only. It does not detect collisions between links or anything else in reach.
+
+| Motor | Simulated joint |
+| --- | --- |
+| Shoulder pitch (CAN) | 1, shoulder pitch |
+| Shoulder (ID 1) | 2, shoulder roll |
+| Forearm (ID 2) | 4, elbow |
+| Forearm rotation (ID 3) | 5, forearm twist |
+
+The three servo rows are inferred from the bench names. Check each one, and use **Reverse a motor** if it turns the wrong way.
+
+Following ends if a motor faults, the simulator's feedback stops or the dashboard disconnects. Motors then finish the last small move and hold, with torque on.
 
 ## Run the container locally
 

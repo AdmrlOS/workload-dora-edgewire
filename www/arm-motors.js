@@ -57,6 +57,26 @@
     return {input,node:el('label',{className:'motor-limit'},label,input,output)};
   }
 
+  const reverse=[['can','Shoulder pitch'],['sts:1','Shoulder'],['sts:2','Forearm'],['sts:3','Forearm rotation']].map(([key,name])=>{
+    const box=el('input',{type:'checkbox'});
+    $('follow-reverse').append(el('label',{className:'motor-limit'},box,name));
+    return {key,box};
+  });
+  $('follow-start').onclick=()=>{
+    cancel();
+    if(current.gem.arm.following){
+      // The live channel is not held up by another request, such as a plan.
+      const abort=()=>window.send({type:'gem_stop',run_id:'arm'});
+      abort();setTimeout(abort,60);setTimeout(abort,150);
+      send(null,'unfollow');
+      return;
+    }
+    const travel=+$('follow-travel').value,on=unit=>'can:'+unit.id;
+    if(!confirm(`The motors will copy the simulated arm, up to ${travel}° either way from where they are now. Servos switch torque on when they first move. Is the arm supported and clear?`))return;
+    const picked=reverse.filter(r=>r.box.checked).flatMap(r=>r.key==='can'?current.gem.arm.can.units.map(on):[r.key]);
+    send(null,'follow',{travel,session,reverse:picked});
+  };
+
   const views={};
   for(const [name,kind] of Object.entries(kinds)){
     const v=views[name]={joints:new Map()};
@@ -127,8 +147,14 @@
     const open=arm.demo||unlocked;
     text($('motors-mode'),arm.demo?'Simulated motors':'Hardware');
     $('motors-unlock').hidden=open;
-    busBox.hidden=!open;
+    busBox.hidden=$('motor-follow').hidden=!open;
     if(!open)return;
+    const following=!!arm.following,start=$('follow-start');
+    text(start,following?'Stop following':'Follow the simulator');
+    text($('follow-status'),following?'Following with '+arm.following.length+(arm.following.length===1?' motor':' motors'):arm.note||'');
+    start.disabled=!following&&(!live||sending||!(arm.can.active||arm.sts.units.length));
+    $('follow-travel').disabled=following;
+    for(const r of reverse)r.box.disabled=following;
     for(const [name,kind] of Object.entries(kinds)){
       const state=arm[name],v=views[name],ready=live&&!sending;
       text(v.status,!state.connected&&!state.present?'Adapter not plugged in. '+state.message:state.message);
@@ -161,8 +187,8 @@
         const at=u.target??u.position,reach=Math.max(range,Math.abs(at));
         if(!held){j.slider.min=name==='can'?-reach:u.low;j.slider.max=name==='can'?reach:u.high;}
         if((!held&&performance.now()-(j.touched||0)>400)||force)j.slider.value=at;
-        j.slider.disabled=!live||(name==='can'?!state.active:!!u.issue);
-        j.hold.disabled=!ready||!state.can_hold;
+        j.slider.disabled=!live||following||(name==='can'?!state.active:!!u.issue);
+        j.hold.disabled=!ready||following||!state.can_hold;
         j.release.disabled=!live||(name==='can'?!state.can_idle:!u.torque);
       }
     }
