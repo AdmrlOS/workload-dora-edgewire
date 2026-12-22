@@ -118,9 +118,14 @@ FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d
 COPY --from=llama-build /out/lib/llama/ /usr/local/lib/llama/
 COPY --from=llama-build /out/lib/whisper/ /usr/local/lib/whisper/
 COPY --from=piper-bin /out/piper/ /opt/piper/
-COPY --from=language-weights --chmod=0444 /planner.gguf /opt/llm/qwen3-4b-instruct-q4_k_m.gguf
-COPY --from=language-weights --chmod=0444 /whisper-base.en-q5_1.bin /opt/llm/whisper-base.en-q5_1.bin
-COPY --from=language-weights --chmod=0444 /piper/ /opt/llm/piper/
+
+# Docker stamps new directories with the build time, which alone would give the
+# 2.5 GB weights a new layer digest on every build.
+FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS models
+COPY --from=language-weights --chmod=0444 /planner.gguf /models/opt/llm/qwen3-4b-instruct-q4_k_m.gguf
+COPY --from=language-weights --chmod=0444 /whisper-base.en-q5_1.bin /models/opt/llm/whisper-base.en-q5_1.bin
+COPY --from=language-weights --chmod=0444 /piper/ /models/opt/llm/piper/
+RUN find /models -type d -exec chmod 0755 {} + -exec touch -d @0 {} +
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS dora-cli
 ARG TARGETARCH
@@ -137,7 +142,10 @@ RUN case "$TARGETARCH" in \
     && tar -xzf /tmp/dora.tar.gz -C /tmp/dora \
     && install -Dm755 "$(find /tmp/dora -type f -name dora -print -quit)" /out/dora
 
+# Directly above the pinned base: a device downloads every layer after the first
+# one that changed, so unchanged weights must come before anything that varies.
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+COPY --from=models /models/ /
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libgcc-s1 libstdc++6 python3-venv tini util-linux \
     && rm -rf /var/lib/apt/lists/* \
@@ -154,7 +162,6 @@ COPY --from=dora-cli /out/dora /usr/local/bin/dora
 COPY --from=language-runtime /usr/local/lib/llama/ /usr/local/lib/llama/
 COPY --from=language-runtime /usr/local/lib/whisper/ /usr/local/lib/whisper/
 COPY --from=language-runtime /opt/piper/ /opt/piper/
-COPY --from=language-runtime /opt/llm/ /opt/llm/
 RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server \
     && ln -s /usr/local/lib/whisper/whisper-server /usr/local/bin/whisper-server \
     && ln -s /opt/piper/piper /usr/local/bin/piper \
