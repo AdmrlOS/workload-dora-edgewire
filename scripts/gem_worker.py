@@ -55,9 +55,6 @@ class Worker:
         self.name = name
 
     def predict(self, data):
-        if data.get('mode') == 'blocks':
-            from dora_arm.block_vision import detect
-            return detect(data, device=self.device)
         before = time.perf_counter()
         self.load(data['model'])
         import torch

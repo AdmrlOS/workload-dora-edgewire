@@ -1,5 +1,6 @@
 """Virtual RGB capture and independent tabletop vision for GEM fulfilment."""
 import base64
+from functools import lru_cache
 import math
 import time
 import zlib
@@ -131,40 +132,49 @@ _ORIGIN = np.array([-.040, -.060])
 _PITCH = .001
 _SIDE = round(SIZE / _PITCH)
 _XY = _ORIGIN + (np.indices((360, 440)).transpose(1, 2, 0)[:, :, ::-1] + .5) * _PITCH
-_PLANE = np.dstack((_XY, np.full(_XY.shape[:2], SIZE)))
 
 
 def _lookup(camera):
-    uv, depth = camera.project(_PLANE)
-    u, v = np.floor(uv).astype(np.int32).transpose(2, 0, 1)
+    # Points on the plane are linear in X and Y, so a row plus a column gives the grid.
+    x, y = _XY[0, :, 0], _XY[:, 0, 1]
+    origin = camera.axes @ (np.array([0., 0., SIZE]) - camera.eye)
+    right, down, depth = (axis[0] * x + (axis[1] * y)[:, None] + start
+                          for axis, start in zip(camera.axes, origin))
+    scale = camera.focal / np.maximum(depth, .003)
+    u = np.floor(right * scale + WIDTH / 2).astype(np.int32)
+    v = np.floor(down * scale + HEIGHT / 2).astype(np.int32)
     valid = (depth > .003) & (u >= 0) & (v >= 0) & (u < WIDTH) & (v < HEIGHT)
     return np.where(valid, v * WIDTH + u, -1)
 
 
-def _scores(images, indices, device):
+@lru_cache(maxsize=1)
+def _head_lookup():
+    """The head camera never moves."""
+    return _lookup(_Camera("head", None))
+
+
+_PALETTE = np.array(list(COLORS.values()), np.int32)
+_MATCH = 45
+# A colour within _MATCH of the palette has its brightest channel at least here.
+_BRIGHT = _PALETTE.max(1).min() - _MATCH
+
+
+def _scores(images, indices):
     # Each cell needs a sufficiently bright, saturated top face in at least
     # one view. The darker sides of cubes are below the reconstruction plane.
-    indices[1] += np.where(indices[1] >= 0, WIDTH * HEIGHT, 0)
-    if device == "cpu":
-        rgb = images
-        palette = np.asarray(list(COLORS.values()), np.float32)
-    else:
-        import torch
-        rgb = torch.as_tensor(images, device=device)
-        palette = torch.tensor(list(COLORS.values()), device=device, dtype=torch.float32)
-        indices = torch.as_tensor(indices, device=device)
-    pixels = rgb.reshape(-1, 3)[indices]
-    hits = ((pixels[..., None, :] - palette) ** 2).sum(-1) < 45 ** 2
-    mask = (hits & (indices >= 0)[..., None]).any(0)
+    mask = np.zeros((*_XY.shape[:2], len(_PALETTE)), np.int32)
+    for image, index in zip(images, indices):
+        rgb = image.reshape(-1, 3)
+        # Few pixels are bright enough to match. Compare only those.
+        bright = np.flatnonzero(rgb.max(1) >= _BRIGHT)
+        hits = np.zeros((len(rgb) + 1, len(_PALETTE)), bool)  # The last row serves index -1.
+        hits[bright] = ((rgb[bright, None].astype(np.int32) - _PALETTE) ** 2).sum(-1) < _MATCH ** 2
+        rows, columns = np.nonzero(hits.any(1)[index])
+        mask[rows, columns] |= hits[index[rows, columns]]
     # Summed area tables give the evidence for every possible cube centre.
-    if device == "cpu":
-        counts = np.pad(mask.astype(np.int32), ((1, 0), (1, 0), (0, 0)))
-    else:
-        counts = torch.nn.functional.pad(mask.int(), (0, 0, 1, 0, 1, 0))
-    s = counts.cumsum(0).cumsum(1)
+    s = np.pad(mask, ((1, 0), (1, 0), (0, 0))).cumsum(0).cumsum(1)
     n = _SIDE
-    scores = s[n:, n:] - s[n:, :-n] - s[:-n, n:] + s[:-n, :-n]
-    return scores if device == "cpu" else scores.cpu().numpy()
+    return s[n:, n:] - s[n:, :-n] - s[:-n, n:] + s[:-n, :-n]
 
 
 def _peaks(scores):
@@ -183,17 +193,12 @@ def _peaks(scores):
     return detections
 
 
-def detect(pair, device="cpu"):
-    """Localize visible cubes from RGB and pose only. Default CPU path needs NumPy."""
+def detect(pair):
+    """Localize visible cubes from RGB and pose only."""
     start = time.perf_counter()
     wrist = joint_frames(validate_positions(pair["positions"]))[-1]
     images = np.stack([_decode(pair[name]) for name in CAMERAS])
-    indices = np.stack([_lookup(_Camera(name, wrist)) for name in CAMERAS])
-    detections = _peaks(_scores(images, indices, device))
-    hardware = "CPU"
-    if device != "cpu":
-        import torch
-        if torch.device(device).type == "cuda":
-            hardware = torch.cuda.get_device_name(device)
-    return {"detections": detections, "device": hardware, "views": 2,
+    indices = (_head_lookup(), _lookup(_Camera("wrist", wrist)))
+    detections = _peaks(_scores(images, indices))
+    return {"detections": detections, "device": "CPU", "views": 2,
             "ms": round((time.perf_counter() - start) * 1000, 1)}

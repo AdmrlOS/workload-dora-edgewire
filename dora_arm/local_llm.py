@@ -92,7 +92,7 @@ def reply_prompt(instruction, facts):
     return ('<|im_start|>system\n'+SYSTEM+'<|im_end|>\n<|im_start|>user\n'
             'Do not output a command now. You are GEM, a friendly robot arm talking to your operator. '
             'They said: '+request+'\nWhat is true: '+facts+
-            '\nSay one short, casual spoken sentence of at most 18 words that answers them, using only what is true.'
+            '\nSay one short, casual spoken sentence of at most 12 words that answers them, using only what is true.'
             '<|im_end|>\n<|im_start|>assistant\n')
 
 

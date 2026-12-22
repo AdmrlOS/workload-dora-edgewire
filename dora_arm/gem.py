@@ -10,7 +10,7 @@ import sys
 import time
 
 from aiohttp import web
-from .model import HOME, inverse_kinematics, validate_positions
+from .model import HOME, inverse_kinematics, tool_tip, validate_positions
 from .physics import DROP_ZONE, APPROACH_HEIGHT, LIFT_HEIGHT, valid_ball_pickup
 from .blocks import SURVEY
 from .fulfilment import Fulfilment
@@ -41,6 +41,12 @@ def waypoints(pickup):
 
 def near(a, b):
     return len(a) == len(b) == 8 and all(abs(x-y) < tol for x,y,tol in zip(a,b,[.0032]*7+[.00055]))
+
+
+def close_to(positions, goal, reach, gap):
+    """Whether the jaws are within reach metres of a goal, and their opening within gap."""
+    return (math.dist(tool_tip(positions), tool_tip(goal)) < reach
+            and abs(positions[-1]-goal[-1]) < gap)
 
 
 def load_percent():
@@ -147,10 +153,15 @@ class Skill:
                 raise ValueError(result['error'])
             return result
 
-    async def move(self, name, goal, ticks=None):
-        """Drive to a settled goal, or swing towards it for a number of command ticks."""
+    async def move(self, name, goal, ticks=None, within=None, halt=False):
+        """Drive to a settled goal, or swing towards it for a number of command ticks.
+
+        within=(reach, gap) hands over to the next goal once the arm is that
+        close, still moving. With halt it stops there instead.
+        """
         self.state['stage'] = name
         first = self.seq+1
+        stopping = False
         async with asyncio.timeout(5):
             while True:
                 s = self.control.state()
@@ -160,12 +171,17 @@ class Skill:
                 if (self.reset != f['ball']['reset'] or
                         f.get('blocks', {}).get('revision') != self.revision):
                     raise ValueError('Scene changed')
-                arrived = (f['session_id']==self.control.id and f['applied_sequence']>=first
-                           and near(f['positions'], goal) and max(map(abs, f['velocities']))<1e-5)
+                current = f['session_id']==self.control.id and f['applied_sequence']>=first
+                still = max(map(abs, f['velocities']))<1e-5
+                if within and current and close_to(f['positions'], goal, *within):
+                    if not halt or stopping and still:
+                        return f
+                    stopping = True
+                arrived = stopping or current and still and near(f['positions'], goal)
                 self.seq += 1
                 self.control.handle(dict(type='target', positions=goal, sequence=self.seq,
                                          enabled=not arrived, freshness_token=s['freshness_token']))
-                if arrived and ticks is None:
+                if arrived and not stopping and ticks is None:
                     await asyncio.sleep(.11)
                     return self.frame()
                 if ticks is not None and self.seq-first >= ticks:
@@ -180,7 +196,7 @@ class Skill:
                     raise ValueError('Operator lease lost during inference')
                 self.control.handle(dict(type='claim'))
                 f = self.frame()
-                if (f.get('blocks') != start.get('blocks') or not near(f['positions'], SURVEY) or max(map(abs, f['velocities']))>1e-5
+                if (f.get('blocks') != start.get('blocks') or not near(f['positions'], start['positions']) or max(map(abs, f['velocities']))>1e-5
                         or f['ball']['reset'] != self.reset or (not f.get('blocks') and f['ball']['held'])
                         or math.dist(f['ball']['p'],start['ball']['p']) > .001):
                     raise ValueError('Scene moved during inference')

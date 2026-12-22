@@ -53,7 +53,7 @@ To measure Qwen on a familiar request, enable **Always use LLM** and ask “What
 
 ### What moves the arm?
 
-Fulfilment uses a programmed pick-and-place controller. The [detector](dora_arm/block_vision.py) locates cubes by colour and geometry in both virtual camera views. The [packing task](dora_arm/fulfilment.py) checks the detections against simulator inventory, chooses a sequence of transfers and calculates eight waypoints per transfer. Swaps can use a temporary stock site. [Inverse kinematics](dora_arm/model.py) converts each waypoint to joint targets. The 200 Hz servo moves the simulated arm. Feedback confirms each grasp and placement, and the cameras rescan the tray.
+Fulfilment uses a programmed pick-and-place controller. The [detector](dora_arm/block_vision.py) locates cubes by colour and geometry in both virtual camera views. The [packing task](dora_arm/fulfilment.py) checks the detections against simulator inventory, chooses a sequence of transfers and calculates eight waypoints per transfer. Swaps can use a temporary stock site. [Inverse kinematics](dora_arm/model.py) converts each waypoint to joint targets. The 200 Hz servo moves the simulated arm, which flows through each waypoint and stops only for the cameras. Feedback confirms each grasp and placement, and the cameras rescan the tray.
 
 Qwen sees the instruction and tray context. It cannot issue joint commands. The separate ACT and X-VLA experiments do not drive fulfilment.
 

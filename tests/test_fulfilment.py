@@ -1,6 +1,6 @@
 """Exercise the local packing loop with real images and accelerated servo ticks."""
 import asyncio
-from pathlib import Path
+import math
 import random
 from types import SimpleNamespace
 import unittest
@@ -132,15 +132,35 @@ class FulfilmentTests(unittest.IsolatedAsyncioTestCase):
                 for observed, target in zip(cube.p, SLOTS[cube.slot]):
                     self.assertAlmostEqual(observed, target, delta=SLOT_TOLERANCE)
 
-    async def test_miss_rescans_with_cpu_fallback(self):
-        self.skill.socket = "mock"
-        self.skill.worker = AsyncMock(side_effect=OSError("disconnected"))
-        with patch.object(Path, "is_socket", return_value=True):
-            await self.start(challenge="miss")
+    async def test_arm_flows_through_waypoints_and_still_places_accurately(self):
+        start = self.now
+        await self.start("Pack two red, one yellow and one blue")
+        order = await self.finish()
+        self.assertEqual((order["packed"], order["retries"]), (4, 0))
+        # Stopping at every waypoint takes more than 21 simulated seconds.
+        self.assertLess(self.now-start, 13)
+        for cube in self.sim.blocks.items:
+            if cube.slot is not None:
+                self.assertLess(math.dist(cube.p[:2], SLOTS[cube.slot]), .004)
+
+    async def test_miss_queued_late_in_the_last_approach_still_happens(self):
+        ready = await self.start("one green")
+        original = self.skill.move
+
+        async def queue_on_arrival(stage, goal, **options):
+            frame = await original(stage, goal, **options)
+            if stage.startswith("Approach") and options and not self.skill.state["order"]["retries"]:
+                await self.skill.dispatch(dict(boot="boot", op="fault", id=ready["id"], challenge="miss"))
+            return frame
+
+        with patch.object(self.skill, "move", queue_on_arrival):
             order = await self.finish()
+        self.assertEqual((order["packed"], order["retries"]), (1, 1))
+
+    async def test_miss_rescans(self):
+        await self.start(challenge="miss")
+        order = await self.finish()
         self.assertEqual((order["packed"], order["retries"], order["scans"]), (1, 1, 3))
-        self.assertEqual(self.skill.worker.await_count, 3)
-        self.assertTrue(any("CPU" in event for event in order["log"]))
         self.assertFalse(self.sim.blocks.miss_pending)
 
     async def test_nudge_queued_only_once_for_current_run(self):
@@ -280,8 +300,8 @@ class FulfilmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_pause_mid_carry_releases_only_after_verified_drop_and_resume(self):
         original = self.skill.move
 
-        async def pause_carry(stage, target):
-            frame = await original(stage, target)
+        async def pause_carry(stage, target, **options):
+            frame = await original(stage, target, **options)
             if stage.startswith("Carry"):
                 self.assertTrue(any(i["held"] for i in frame["blocks"]["items"]))
                 self.skill.fulfilment.pause_requested = True
@@ -330,11 +350,11 @@ class FulfilmentTests(unittest.IsolatedAsyncioTestCase):
         original = self.skill.move
         lifting = asyncio.Event()
 
-        async def wait_for_stop(stage, goal):
+        async def wait_for_stop(stage, goal, **options):
             if stage.startswith("Lift"):
                 lifting.set()
                 await asyncio.Future()
-            return await original(stage, goal)
+            return await original(stage, goal, **options)
 
         goal = ["green", "blue", None, None]
         with patch.object(self.skill, "move", wait_for_stop):

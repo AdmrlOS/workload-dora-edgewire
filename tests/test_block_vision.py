@@ -1,6 +1,4 @@
 import base64
-import importlib.util
-import json
 import math
 import random
 import unittest
@@ -11,7 +9,6 @@ import numpy as np
 from dora_arm import block_vision as vision
 from dora_arm.blocks import BlockWorld, SIZE, SLOTS, SURVEY
 from dora_arm.model import HOME, inverse_kinematics
-from scripts.gem_worker import LIMIT, Worker
 
 
 class BlockVisionTests(unittest.TestCase):
@@ -64,17 +61,6 @@ class BlockVisionTests(unittest.TestCase):
         pair["head"] = vision.render_pair(pose, dict(frame, items=[]))["head"]
         self.assert_locations(vision.detect(pair), [])
 
-    def test_worker_requires_no_model_or_browser(self):
-        frame = BlockWorld(0, 1, random.Random(7)).sample()
-        request = dict(mode="blocks", **vision.render_pair(SURVEY, frame))
-        line = json.dumps(request, allow_nan=False) + "\n"
-        self.assertLess(len(line), LIMIT)
-        worker = Worker(None, device="cpu")
-        response = worker.predict(json.loads(line))
-        self.assert_locations(json.loads(json.dumps(response, allow_nan=False)), frame["items"])
-        self.assertIsNone(worker.policy)
-        self.assertEqual(response["device"], "CPU")
-
     def test_reject_malformed_frames(self):
         pair = vision.render_pair(SURVEY, dict(size=SIZE, slots=[], items=[]))
         raw = np.zeros((vision.HEIGHT, vision.WIDTH, 3), dtype=np.uint8).tobytes()
@@ -84,21 +70,6 @@ class BlockVisionTests(unittest.TestCase):
                 vision.detect(dict(pair, wrist=value))
         with self.assertRaises(ValueError):
             vision.detect(dict(pair, positions=[0.] * 7))
-
-    @unittest.skipUnless(importlib.util.find_spec("torch"), "Optional PyTorch worker")
-    def test_torch_matches_numpy(self):
-        import torch
-        frame = BlockWorld(0, 1, random.Random(19)).sample()
-        pair = vision.render_pair(SURVEY, frame)
-        expected = vision.detect(pair)["detections"]
-        devices = [torch.device("cpu")]
-        if torch.cuda.is_available():
-            devices.append(torch.device("cuda"))
-        for device in devices:
-            worker = Worker(None, device=device)
-            result = worker.predict(dict(mode="blocks", **pair))
-            self.assertEqual(result["detections"], expected)
-            self.assert_locations(result, frame["items"])
 
 
 if __name__ == "__main__":

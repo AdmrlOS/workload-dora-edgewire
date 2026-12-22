@@ -3,7 +3,6 @@ import asyncio
 from collections import Counter
 from functools import cache
 import math
-from pathlib import Path
 import random
 import secrets
 import time
@@ -28,6 +27,16 @@ def reach(part, gap=0., twist=0.):
     pose = [a+(b-a)*part for a, b in zip(SURVEY, FIST)]
     pose[6], pose[7] = pose[6]+twist, gap
     return validate_positions(pose)
+
+
+# How close (tool in metres, jaw gap in metres) each step of a transfer comes
+# before the next one starts. The arm slows towards every goal, so waiting for
+# it to stop costs more than the travel. The jaws take .25 s to reach a cube and
+# .12 s to let go, by when the last 3 mm of a descent has closed to under 1 mm.
+FLOW = dict(Approach=(.010, .010), Descend=(.003, .010), Grasp=(.003, .005), Lift=(.010, .005),
+            Carry=(.010, .005), Lower=(.003, .005), Release=(.003, .012), Retract=(.015, .015))
+# Detection uses the measured pose, so a survey only has to be still.
+SURVEY_WITHIN = (.010, .015)
 
 
 def plan(xy, slot):
@@ -303,19 +312,11 @@ class Fulfilment:
         return dict(id=run_id, items=self.order['items'][:])
 
     async def capture(self, frame):
-        s = self.skill
-        pair = await asyncio.to_thread(render_pair, frame['positions'], frame['blocks'])
-        if s.socket and Path(s.socket).is_socket():
-            try:
-                async with asyncio.timeout(20):
-                    return await s.worker(dict(mode='blocks', **pair))
-            except (TimeoutError, OSError, ValueError):
-                self.event('GPU unavailable · switched to CPU')
-        return await asyncio.to_thread(detect, pair)
+        return await asyncio.to_thread(lambda: detect(render_pair(frame['positions'], frame['blocks'])))
 
     async def scan(self, expected):
         s = self.skill
-        f = await s.move('Survey', SURVEY)
+        f = await s.move('Survey', SURVEY, within=SURVEY_WITHIN, halt=True)
         for attempt in range(RETRIES+1):
             s.state['stage'] = 'Checking tray' if any(expected[:TRAY]) else 'Scanning stock'
             with s.trace.stage('see', 'Two cameras') as stage:
@@ -353,13 +354,17 @@ class Fulfilment:
         path = plan(xy, destination)
         s = self.skill
         for label, goal in path.items():
-            f = await s.move(label+' · '+color, goal)
+            f = await s.move(label+' · '+color, goal, within=FLOW[label])
             blocks = f['blocks']['items']
             held = next((b for b in blocks if b['held']), None)
             if label == 'Approach':
                 self.accepting_fault = bool(remaining)
                 self.can_nudge = any(a >= TRAY for a, _ in remaining)
-                if source >= TRAY or self.order['queued'] != 'nudge':
+                queued = self.order['queued']
+                if queued != 'none' and (source >= TRAY or queued != 'nudge'):
+                    # The disturbance is a separate command, which needs a still arm.
+                    f = await s.move(label+' · '+color, goal)
+                    blocks = f['blocks']['items']
                     await self.disturb(xy, blocks)
             if label == 'Grasp' and not held:
                 await s.move('Open jaws', path['Descend'])
