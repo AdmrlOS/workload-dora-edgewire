@@ -38,9 +38,22 @@ if gpu_group is not None and python.is_file():
                       str(python), '-I', str(app/'scripts/gem_worker.py'), endpoint],
                      env={**os.environ, 'OPENBLAS_NUM_THREADS':'1', 'OMP_NUM_THREADS':'2'})
     os.environ['GEM_SOCKET'] = endpoint
+# Motor control is off unless the operator has deployed an access token. Only then
+# may the service open serial ports. An adapter can be plugged in later, so take
+# the group from the ports the board always has.
+groups = [gpu_group] if gpu_group is not None else []
+token = Path(os.environ.get('GEM_ARM_TOKEN_FILE', '/admrl/secrets/gem-arm-token'))
+if os.getuid() == 0 and token.is_file():
+    private = runtime / 'arm-token'
+    private.touch(mode=0o400)
+    os.chown(private, 10001, 10001)
+    private.write_bytes(token.read_bytes())
+    os.environ['GEM_ARM_TOKEN_FILE'] = str(private)
+    ports = [os.stat(p).st_gid for pattern in ('ttyACM*', 'ttyUSB*', 'ttyTHS*', 'ttyS*') for p in Path('/dev').glob(pattern)]
+    groups += sorted({str(gid) for gid in ports if gid})
 command = ["/usr/local/bin/dora", "run", "dataflow.yml"]
 if os.getuid() == 0:
-    group_args = ["--groups", gpu_group] if gpu_group is not None else ["--clear-groups"]
+    group_args = ["--groups", ",".join(groups)] if groups else ["--clear-groups"]
     command = ["/usr/bin/setpriv", "--reuid=10001", "--regid=10001",
                *group_args, "--no-new-privs", *command]
 os.execv(command[0], command)

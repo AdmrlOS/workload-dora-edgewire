@@ -12,6 +12,7 @@ import time
 from aiohttp import web
 from .model import HOME, inverse_kinematics, tool_tip, validate_positions
 from .physics import DROP_ZONE, APPROACH_HEIGHT, LIFT_HEIGHT, valid_ball_pickup
+from .arm import Arm
 from .blocks import SURVEY
 from .fulfilment import Fulfilment
 from .assistant import Assistant
@@ -72,6 +73,7 @@ class Skill:
         self.trace = Trace(self.state)
         self.assistant = Assistant(self)
         self.voice = LocalVoice(self.state, self.trace)
+        self.arm = Arm(self.state)
         store.gem = self.state
         store.stop_skill = self.stop
 
@@ -104,6 +106,7 @@ class Skill:
         tasks = [
             asyncio.create_task(self.assistant.model.supervise()),
             asyncio.create_task(self.voice.supervise()),
+            asyncio.create_task(self.arm.supervise()),
         ]
         if self.socket or sys.platform == 'linux':
             tasks.append(asyncio.create_task(sample()))
@@ -258,6 +261,8 @@ class Skill:
         if op=='stop':
             self.stop(data.get('id'))
             return dict(ok=True)
+        if op == 'arm':
+            return await self.arm.dispatch(data)
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
             return await self.assistant.dispatch(data)
         if op == 'transcribe':

@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
+from dora_arm.arm_demo import DemoDrive, DemoServos
 from dora_arm.assistant import _FUTURE, _PREMATURE, faithful, layout
 from dora_arm.datagram import MAX_SNAPSHOT
 from dora_arm.local_llm import LocalModel, completion_stats, decode, prompt, server_command, server_env
@@ -12,7 +13,9 @@ from dora_arm.local_voice import (
 )
 from dora_arm.model import tool_tip
 from dora_arm.runtime_stats import Trace
+from dora_arm.servo_bus import ServoBus
 from dora_arm.session import ControlSession
+from dora_arm.shoulder import Shoulder
 
 import test_fulfilment as harness
 
@@ -449,6 +452,10 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
             with self.h.skill.trace.stage(name, 'Qwen3 4B · corrected by rules'):
                 pass
         self.a.state.update(llm_calls=6, last_llm=completion_stats(TIMINGS, 250.2))
+        servos, shoulder = ServoBus(DemoServos()), Shoulder(DemoDrive())
+        servos.scan()
+        self.h.store.gem['arm'] = dict(demo=False, sts=dict(servos.snapshot(), connected=True, present=True),
+                                       can=dict(shoulder.snapshot(), connected=True, present=True))
         packet = dict(self.h.viewer.state(), _client='a'*32)
         size = len(json.dumps(packet, allow_nan=False, separators=(',', ':')).encode())
         self.assertLess(size, MAX_SNAPSHOT)

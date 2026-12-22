@@ -20,7 +20,7 @@ def main():
         VIRTUAL_ENV=sys.prefix,
         DORA_PREVIEW_DIR=str(records),
         PORT="18088", DATAGRAM_PORT="18089", FOXGLOVE_PORT="18768",
-        IMAGE_REVISION="gem-preview", GEM_INITIAL_SCENE="blocks",
+        IMAGE_REVISION="gem-preview", GEM_INITIAL_SCENE="blocks", GEM_ARM_DEMO="1",
     )
     with tempfile.TemporaryDirectory(prefix="dora-gem-") as tmp:
         runtime = Path(tmp)

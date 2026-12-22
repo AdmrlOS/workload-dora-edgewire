@@ -115,7 +115,7 @@ Each panel can instead show an MJPEG stream. A camera service on the device must
 - Set only `wrist` or `head` to keep the other view virtual. Omit both to restore simulation.
 - Use loopback HTTP or same-origin paths ending in `.mjpg` or `.mjpeg`. Keep credentials out of URLs.
 - MJPEG labels show the decoded size. External streams run independently of replay. A failed connection stays unavailable. An open connection with frozen frames may still show the last image.
-- Selecting a video source leaves motor control in simulation. This image has no camera capture service or physical motor driver.
+- Selecting a video source leaves motor control in simulation. This image has no camera capture service.
 
 ### Model and hardware boundary
 
@@ -129,7 +129,33 @@ The seven angles in radians are shoulder pitch, shoulder roll, upper arm twist, 
 
 The camera entries in `GEOMETRY` contain estimated optical centres in metres, forward and up vectors, resolution and a nominal 102° horizontal field of view. Adjust them to match the built mounts. The bench camera is offset to keep the shoulder clear of the pickup area. The wrist offset is relative to joint 7.
 
-The next hardware step is a calibrated driver in place of the simulator node. It needs encoder feedback, motor directions and offsets, a measured gripper conversion, independent travel and speed limits, and stop handling. Verify those on the assembled arm before enabling actuation. Keep simulated trajectories and recordings separate from physical commands. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
+[Manual motor control](#control-the-physical-motors) covers four motors and is separate from the simulator. The next hardware step is a calibrated driver for the whole arm in place of the simulator node. It needs encoder feedback, motor directions and offsets, a measured gripper conversion, independent travel and speed limits, and stop handling. Verify those on the assembled arm before enabling actuation. Keep simulated trajectories and recordings separate from physical commands. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
+
+## Control the physical motors
+
+The dashboard's **Physical arm** panel moves four motors by hand, one joint at a time. The assistant, the policies and the simulator cannot reach them, because the simulated GEM and these motors share no calibration.
+
+| Bus | USB adapter | Motors |
+| --- | --- | --- |
+| CAN, 500 kbit/s | CANable 2 with SLCAN firmware `b158aa7` | SteadyWin GIM6010-8 (GDS68-DE), shoulder pitch |
+| Feetech STS, 1,000,000 baud | Waveshare Bus Servo Adapter (A) | STS3095 ID 1 shoulder, STS3095 ID 2 forearm, STS3250 ID 3 forearm rotation |
+
+It is off by default. To enable it on a device:
+
+1. Create a token of at least 32 characters, for example with `openssl rand -hex 24`.
+2. Upload it as a secret file at `/admrl/secrets/gem-arm-token`, then restart the workload. This also gives the service access to serial ports.
+3. Plug in the USB adapters, now or later. The panel shows when each one is found. Motor power is separate: USB carries only data.
+4. Support the arm, keep the power cutoff in reach, enter the token and connect one bus at a time. Connecting only reads.
+
+The shoulder needs **Hold here** before it moves, and that pose becomes 0°. A servo switches torque on with its first move. Drag a handle or use the arrow keys. A click elsewhere on the track does nothing.
+
+- A command that is not sent within 180 ms is dropped. A failed command is never repeated.
+- One operator holds the motors at a time, for five seconds after their last command.
+- **Disconnecting, closing the page or losing the link does not stop a move or release torque.** Use **Release torque** or cut the power.
+- Joint readings stay out of the telemetry log and recordings.
+- Servo IDs cannot be changed here. Assign them on the bench first.
+
+`scripts/simulate.py` shows the same panel with simulated motors.
 
 ## Run the container locally
 

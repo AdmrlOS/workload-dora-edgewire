@@ -42,7 +42,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
             source='Workload endpoint; use make run for a verified EdgeWire route'))
 
     async def asset(request):
-        names = {'/':'index.html','/app.js':'app.js','/recording.js':'recording.js','/datagram-transport.js':'datagram-transport.js','/auth-ui.js':'auth-ui.js','/foxglove-client.js':'foxglove-client.js','/fulfilment.js':'fulfilment.js','/gem-policy.js':'gem-policy.js','/gem-handoff.js':'gem-handoff.js','/cameras.js':'cameras.js','/gem.bin':'gem.bin','/gem-credits.txt':'gem-credits.txt','/arm-gl.js':'arm-gl.js','/style.css':'style.css','/foxglove.html':'foxglove.html','/dora-logo.svg':'dora-logo.svg','/admiral-logo-ink.svg':'admiral-logo-ink.svg','/admiral-icon.svg':'admiral-icon.svg','/Archivo.woff2':'Archivo.woff2','/IBMPlexMono-Regular.woff2':'IBMPlexMono-Regular.woff2','/paper-tile.webp':'paper-tile.webp'}
+        names = {'/':'index.html','/app.js':'app.js','/recording.js':'recording.js','/datagram-transport.js':'datagram-transport.js','/auth-ui.js':'auth-ui.js','/foxglove-client.js':'foxglove-client.js','/fulfilment.js':'fulfilment.js','/gem-policy.js':'gem-policy.js','/arm-motors.js':'arm-motors.js','/gem-handoff.js':'gem-handoff.js','/cameras.js':'cameras.js','/gem.bin':'gem.bin','/gem-credits.txt':'gem-credits.txt','/arm-gl.js':'arm-gl.js','/style.css':'style.css','/foxglove.html':'foxglove.html','/dora-logo.svg':'dora-logo.svg','/admiral-logo-ink.svg':'admiral-logo-ink.svg','/admiral-icon.svg':'admiral-icon.svg','/Archivo.woff2':'Archivo.woff2','/IBMPlexMono-Regular.woff2':'IBMPlexMono-Regular.woff2','/paper-tile.webp':'paper-tile.webp'}
         return web.FileResponse(Path(web_root)/names[request.path])
 
     async def layout(request):
@@ -108,5 +108,5 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
     app.router.add_get('/viewer/foxglove',foxglove_links)
     add_foxglove_route(app, store, '/foxglove-ws')
     for path in ('/api/state','/healthz'): app.router.add_get(path,state)
-    for path in ('/','/app.js','/recording.js','/datagram-transport.js','/auth-ui.js','/foxglove-client.js','/fulfilment.js','/gem-policy.js','/gem-handoff.js','/cameras.js','/arm-gl.js','/gem.bin','/gem-credits.txt','/style.css','/foxglove.html','/dora-logo.svg','/admiral-logo-ink.svg','/admiral-icon.svg','/Archivo.woff2','/IBMPlexMono-Regular.woff2','/paper-tile.webp'): app.router.add_get(path,asset)
+    for path in ('/','/app.js','/recording.js','/datagram-transport.js','/auth-ui.js','/foxglove-client.js','/fulfilment.js','/gem-policy.js','/arm-motors.js','/gem-handoff.js','/cameras.js','/arm-gl.js','/gem.bin','/gem-credits.txt','/style.css','/foxglove.html','/dora-logo.svg','/admiral-logo-ink.svg','/admiral-icon.svg','/Archivo.woff2','/IBMPlexMono-Regular.woff2','/paper-tile.webp'): app.router.add_get(path,asset)
     return app

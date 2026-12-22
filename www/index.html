@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GEM arm · Dora × Admiral EdgeWire</title><link rel="icon" href="/dora-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script src="/cameras.js" defer></script><script src="/arm-gl.js" defer></script><script src="/datagram-transport.js" defer></script><script src="/auth-ui.js" defer></script><script src="/recording.js" defer></script><script src="/app.js" defer></script><script src="/gem-policy.js" defer></script><script src="/fulfilment.js" defer></script><script src="/gem-handoff.js" defer></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GEM arm · Dora × Admiral EdgeWire</title><link rel="icon" href="/dora-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script src="/cameras.js" defer></script><script src="/arm-gl.js" defer></script><script src="/datagram-transport.js" defer></script><script src="/auth-ui.js" defer></script><script src="/recording.js" defer></script><script src="/app.js" defer></script><script src="/gem-policy.js" defer></script><script src="/arm-motors.js" defer></script><script src="/fulfilment.js" defer></script><script src="/gem-handoff.js" defer></script></head>
 <body><header><div class="demo-brands">
 <a class="runtime-brand" href="/" aria-label="Dora arm controls"><span class="brand-role">Robot runtime</span><img src="/dora-logo.svg" alt="dora-rs" width="354" height="75"></a>
 <div class="transport-brand"><span class="brand-role">Remote connection</span><div class="transport-name"><img src="/admiral-logo-ink.svg" alt="Admiral"><span>EdgeWire</span></div></div>
@@ -188,6 +188,16 @@
     <p id="gem-answer" class="note" role="status"></p>
   </details>
   <div id="gemHandoff"></div>
+</section>
+<section id="motors" class="motors" aria-labelledby="motors-heading" hidden>
+  <div class="packing-head"><h2 id="motors-heading">Physical arm</h2><span id="motors-mode" class="badge"></span></div>
+  <p class="note">Manual control of the arm's motors, one joint at a time. The assistant and the simulator above cannot move them. Support the arm and keep the power cutoff in reach. Closing this page or disconnecting does not stop a move or release torque.</p>
+  <form id="motors-unlock" hidden>
+    <input type="password" id="motors-token" aria-label="Motor access token" placeholder="Motor access token" autocomplete="off" required>
+    <button class="primary">Unlock</button>
+  </form>
+  <div id="motor-buses" hidden></div>
+  <p id="motors-notice" class="note" role="alert" hidden></p>
 </section>
 <section id="recording-panel" class="recording-panel" aria-labelledby="recording-heading">
 <div class="recording-copy"><h2 id="recording-heading">Motion recording</h2><p id="recording-status" role="status">Waiting for the Dora arm</p><p id="recording-detail"></p></div>

@@ -94,7 +94,8 @@ async def record(store, directory):
     try:
         while True:
             snapshot = store.snapshot()
-            snapshot['gem'].pop('assistant', None)  # Keep user prompts out of the rolling log.
+            for private in ('assistant', 'arm'):  # Keep prompts and physical joint readings out of the rolling log.
+                snapshot['gem'].pop(private, None)
             record = LogRecord("telemetry", 20, "", 0, json.dumps(snapshot, separators=(",", ":"),
                                allow_nan=False), (), None)
             await asyncio.to_thread(handler.emit, record)

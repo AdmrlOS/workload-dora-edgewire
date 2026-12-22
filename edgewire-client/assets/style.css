@@ -357,3 +357,19 @@ body:has(.camera.expanded){overflow:hidden}
  .perf-stat:nth-child(3n+2){padding-left:0;border:0}
  .perf-stat b{font-size:11px}
 }
+.motors{margin:18px 0;padding:18px;border:1px solid var(--rule);background:var(--card)}
+.motors h2{margin:0;font-size:18px}
+.motors [hidden]{display:none}
+#motors-unlock{display:flex;gap:8px;max-width:460px}
+#motors-unlock input{flex:1;min-width:0}
+.motor-bus{padding:12px 0;border-top:1px solid var(--rule)}
+.motor-bus .packing-head{flex-wrap:wrap;gap:10px}
+.motor-status{flex:1;min-width:200px;font-size:13px}
+.motor-settings{display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin:8px 0;font-size:13px}
+.motor-limit{display:flex;gap:8px;align-items:center}
+.motor-limit output{min-width:38px;text-align:right}
+.motor-joint{padding:10px 0}
+.motors input[type=range]{accent-color:var(--blue)}
+.motor-joint>input{width:100%;margin:8px 0;touch-action:none}
+.motor-actual{flex:1;text-align:right}
+.motor-issue{color:#a32a1c}
