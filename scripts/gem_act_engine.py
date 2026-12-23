@@ -9,10 +9,12 @@ import copy
 from importlib import metadata
 from io import BytesIO
 from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 
+sys.path.insert(0, str(Path(__file__).parent))  # -I leaves the script's own folder out
 from gem_act import CHUNK_SIZE, GemACT, REVISION, _pixels, _pose
 
 RECIPE = 1  # raise when the exported graph changes
