@@ -39,19 +39,18 @@ Qwen3-4B-Instruct-2507, Qwen Team, distributed under Apache-2.0 (see LICENSE).
 https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
 GGUF Q4_K_M quantization by Unsloth, revision a06e946bb6b655725eafa393f4a9745d460374c9
 https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF
-llama.cpp b7945, ggml authors, MIT. See licenses/llama*.txt for the
+llama.cpp 63cce872, ggml authors, MIT. See licenses/llama*.txt for the
 runtime, cpp-httplib and nlohmann/json notices.
 
 Whisper base.en, OpenAI, MIT. https://github.com/openai/whisper
 Q5_1 conversion from https://huggingface.co/ggerganov/whisper.cpp
 whisper.cpp, ggml authors, MIT. See licenses/whisper.cpp-MIT.txt.
 
-Piper 2023.11.14-2, Michael Hansen, MIT. See licenses/piper-MIT.txt.
-https://github.com/rhasspy/piper
-The Piper release bundles eSpeak NG (GPL-3.0-or-later,
-https://github.com/espeak-ng/espeak-ng) and ONNX Runtime (MIT,
-https://github.com/microsoft/onnxruntime).
-Voice en_US-lessac-medium from https://huggingface.co/rhasspy/piper-voices,
-trained on the Lessac Technologies data for Blizzard 2013. The dataset has
-its own research licence terms:
-https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html
+Kokoro-82M v1.0, voice af_heart, hexgrad, Apache-2.0 (see LICENSE).
+https://huggingface.co/hexgrad/Kokoro-82M
+kokoro-onnx 0.6.1 and its int8 conversion, thewh1teagle, MIT. See
+licenses/kokoro-onnx-MIT.txt. https://github.com/thewh1teagle/kokoro-onnx
+The voice process also uses ONNX Runtime (MIT,
+https://github.com/microsoft/onnxruntime), phonemizer (GPL-3.0-or-later,
+https://github.com/bootphon/phonemizer) and eSpeak NG (GPL-3.0-or-later,
+https://github.com/espeak-ng/espeak-ng).

@@ -29,7 +29,7 @@ class ResourceTests(unittest.TestCase):
             (root / '41').mkdir()
             (root / '41/status').write_text('Name:\tllama-server\nVmRSS:\t  2621440 kB\nThreads:\t3\n')
             trace = Trace({})
-            trace.pids.update(qwen=41, piper=42)
+            trace.pids.update(qwen=41, kokoro=42)
             self.assertEqual(trace.memory(root), dict(qwen=2560.0))
 
     def test_cpu_tracks_busy_cores_across_variable_intervals(self):

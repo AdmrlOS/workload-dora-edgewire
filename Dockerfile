@@ -7,25 +7,10 @@ ADD --checksum=sha256:3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c
     https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf /planner.gguf
 ADD --checksum=sha256:4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f \
     https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin /whisper-base.en-q5_1.bin
-ADD --checksum=sha256:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f \
-    https://huggingface.co/rhasspy/piper-voices/resolve/496a42ec36e99a5b544de784a102fbbb35b9967d/en/en_US/lessac/medium/en_US-lessac-medium.onnx /piper/en_US-lessac-medium.onnx
-ADD --checksum=sha256:efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0 \
-    https://huggingface.co/rhasspy/piper-voices/resolve/496a42ec36e99a5b544de784a102fbbb35b9967d/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json /piper/en_US-lessac-medium.onnx.json
-
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS piper-bin
-ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
-RUN case "$TARGETARCH" in \
-        arm64) arch=aarch64; digest=fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb ;; \
-        amd64) arch=x86_64; digest=a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992 ;; \
-        *) exit 1 ;; \
-    esac \
-    && curl -fsSL --retry 3 "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_${arch}.tar.gz" -o /tmp/piper.tar.gz \
-    && echo "$digest  /tmp/piper.tar.gz" | sha256sum -c - \
-    && mkdir -p /out \
-    && tar -xzf /tmp/piper.tar.gz -C /out \
-    && rm -f /tmp/piper.tar.gz
+ADD --checksum=sha256:6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx /kokoro/kokoro-v1.0.int8.onnx
+ADD --checksum=sha256:bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin /kokoro/voices-v1.0.bin
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS llama-build
 ARG TARGETARCH
@@ -33,8 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl cmake g++ ninja-build xz-utils \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-RUN curl -fsSL --retry 3 'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/a498c75ad1d7019bc2cc1e5d83e11bb8a062861f' -o /tmp/source.tar.gz \
-    && echo '06354274b1b5d48d21eac4d796ea4dd5114b23c3ea52ef63e804c3d3ef5e1b05  /tmp/source.tar.gz' | sha256sum -c - \
+RUN curl -fsSL --retry 3 'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/63cce872ae6c8e365c98fd04a39d48d7e88c8366' -o /tmp/source.tar.gz \
+    && echo '3d0cc40f515391fcd1454c2cf2da3eb2db7f928eb5f502d42a77f9acdc451654  /tmp/source.tar.gz' | sha256sum -c - \
     && tar xzf /tmp/source.tar.gz --strip-components=1
 # On arm64, fetch pinned NVIDIA CUDA 13.0 SBSA redistributables and build dynamic
 # CPU + Orin sm_87 CUDA backends (GGML_BACKEND_DL=ON) so CPU-only hosts and CI run
@@ -120,14 +105,13 @@ RUN if [ "$TARGETARCH" = arm64 ]; then \
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS language-runtime
 COPY --from=llama-build /out/lib/llama/ /usr/local/lib/llama/
 COPY --from=llama-build /out/lib/whisper/ /usr/local/lib/whisper/
-COPY --from=piper-bin /out/piper/ /opt/piper/
 
 # Docker stamps new directories with the build time, which alone would give the
 # 2.5 GB weights a new layer digest on every build.
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS models
 COPY --from=language-weights --chmod=0444 /planner.gguf /models/opt/llm/qwen3-4b-instruct-q4_k_m.gguf
 COPY --from=language-weights --chmod=0444 /whisper-base.en-q5_1.bin /models/opt/llm/whisper-base.en-q5_1.bin
-COPY --from=language-weights --chmod=0444 /piper/ /models/opt/llm/piper/
+COPY --from=language-weights --chmod=0444 /kokoro/ /models/opt/llm/kokoro/
 RUN find /models -type d -exec chmod 0755 {} + -exec touch -d @0 {} +
 
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS dora-cli
@@ -164,13 +148,10 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY --from=dora-cli /out/dora /usr/local/bin/dora
 COPY --from=language-runtime /usr/local/lib/llama/ /usr/local/lib/llama/
 COPY --from=language-runtime /usr/local/lib/whisper/ /usr/local/lib/whisper/
-COPY --from=language-runtime /opt/piper/ /opt/piper/
 RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server \
     && ln -s /usr/local/lib/whisper/whisper-server /usr/local/bin/whisper-server \
-    && ln -s /opt/piper/piper /usr/local/bin/piper \
     && llama-server --version \
-    && whisper-server --help >/dev/null \
-    && LD_LIBRARY_PATH=/opt/piper piper --version
+    && whisper-server --help >/dev/null
 
 FROM ${DORA_RUNTIME}
 WORKDIR /opt/demo
@@ -179,7 +160,7 @@ RUN rm -rf dora_arm scripts www foxglove tests models licenses
 COPY dataflow.yml .
 COPY dora_arm/ dora_arm/
 COPY scripts/entrypoint.py scripts/policy_demo.py scripts/
-COPY scripts/gem_act.py scripts/gem_setup.py scripts/gem_xvla.py scripts/gem_xvla_setup.py scripts/gem_worker.py scripts/gem_reach.py scripts/
+COPY scripts/gem_act.py scripts/gem_act_engine.py scripts/gem_setup.py scripts/gem_xvla.py scripts/gem_xvla_setup.py scripts/gem_worker.py scripts/gem_reach.py scripts/
 COPY models/gem-act/ball.npz models/gem-act/
 COPY www/ www/
 COPY foxglove/ foxglove/
@@ -188,7 +169,9 @@ COPY LICENSE NOTICE ./
 COPY licenses/ licenses/
 # Include the workstation-side recorder and analysis helpers for tests only.
 RUN --mount=type=bind,source=scripts,target=/opt/demo/scripts,ro \
-    dora --version && GEM_LLM_MODEL=/nonexistent python -m unittest discover -s tests
+    dora --version \
+    && echo '{"text":"Ready."}' | python dora_arm/voice_worker.py /opt/llm/kokoro/kokoro-v1.0.int8.onnx /opt/llm/kokoro/voices-v1.0.bin af_heart | grep -q '^UklGR' \
+    && GEM_LLM_MODEL=/nonexistent python -m unittest discover -s tests
 ARG IMAGE_REVISION=development
 LABEL org.opencontainers.image.title="Dora × EdgeWire GEM arm simulator" \
       org.opencontainers.image.description="GEM and PincOpen simulation with wrist and bench cameras, EdgeWire and Foxglove" \

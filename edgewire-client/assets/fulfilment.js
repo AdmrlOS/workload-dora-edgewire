@@ -79,14 +79,14 @@
     displayValue(n,' ms',n>0&&n<100?1:0);
   const speed=n=>measured(n)&&n>0?displayValue(n,' tok/s',1):'—';
   const scaled=(n,divisor,unit)=>measured(n)?displayValue(n/divisor,unit,2):'—';
-  const rates={whisper:'× real time',qwen:' tok/s',piper:'× real time',vision:' images/s',act:' steps/s',xvla:' steps/s'};
+  const rates={whisper:'× real time',qwen:' tok/s',kokoro:'× real time',vision:' images/s',act:' steps/s',xvla:' steps/s'};
   const stages=['listen','plan','reply','speak','see','move'];
   function modelStats(s,live){
     const v=s?.voice,a=s?.assistant,policy=s?.metrics,perf=s?.perf;
     $('perf-models').hidden=!perf;
     $('model-pipeline').hidden=!s?.pipeline;
     const standby=k=>s?.models?.includes(k)?policy?.model===k?policy.device:'Standby':'Not installed';
-    const on={whisper:v?.stt_runtime,qwen:a?.runtime,piper:v?.tts_available?'local CPU':'unavailable',
+    const on={whisper:v?.stt_runtime,qwen:a?.runtime,kokoro:v?.tts_available?'local CPU':'unavailable',
       vision:s?.order?.vision?.device,act:standby('act'),xvla:standby('xvla')};
     for(const [name,unit] of Object.entries(rates)){
       const m=perf?.[name];
@@ -99,10 +99,10 @@
         displayValue(live?s?.model_mib?.[name]:null,' MiB'));
     }
     if(v)set('perf-whisper-name',v.stt_model);
-    if(v)set('perf-piper-name',v.tts_voice);
+    if(v)set('perf-kokoro-name',v.tts_voice);
     if(a?.model)set('perf-qwen-name',a.model);
     set('stat-stt',milliseconds(perf?.whisper?.ms));
-    set('stat-tts',milliseconds(perf?.piper?.ms));
+    set('stat-tts',milliseconds(perf?.kokoro?.ms));
     for(const name of stages){
       const stage=s?.pipeline?.[name],running=live&&stage?.status==='active';
       $('pipe-'+name).className='pipe-stage '+(running?'active':stage?stage.status:'');

@@ -130,7 +130,7 @@ def completion_stats(timings, elapsed_ms, limit=MAX_OUTPUT):
 
     prompt_n, generated = count('prompt_n'), count('predicted_n', limit)
     prompt_ms, decode_ms = duration('prompt_ms'), duration('predicted_ms')
-    # In llama.cpp b7945 the first token ends prompt evaluation and starts
+    # In llama.cpp the first token ends prompt evaluation and starts
     # the decode clock. N sampled tokens span N-1 intervals. The server's
     # 0.001 ms minimum for an empty interval is not a throughput measurement.
     if not generated or generated < 2 or not decode_ms or decode_ms <= .001:

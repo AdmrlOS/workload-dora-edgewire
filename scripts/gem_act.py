@@ -100,8 +100,10 @@ class GemACT:
 
     def _backbone(self, head, wrist):
         # Batching both images through the shared ResNet-18 preserves camera order.
-        rgb = torch.from_numpy(np.stack([_pixels(head), _pixels(wrist)])).to(self.device)
-        x = (rgb.permute(0, 3, 1, 2).float() / 255 - self.mean) / (self.std + 1e-8)
+        return self._layers(torch.from_numpy(np.stack([_pixels(head), _pixels(wrist)])).to(self.device))
+
+    def _layers(self, rgb):
+        x = (rgb.to(self.mean.dtype).permute(0, 3, 1, 2) / 255 - self.mean) / (self.std + 1e-8)
         x = F.max_pool2d(F.relu(self._conv(x, "conv1", "bn1", 2)), 3, 2, 1)
         for layer in range(1, 5):
             for block in (0, 1):

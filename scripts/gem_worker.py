@@ -40,13 +40,14 @@ class Worker:
         if self.device == 'cuda':
             torch.cuda.empty_cache()
         if name == 'act':
-            from gem_act import GemACT, REVISION
+            from gem_act import REVISION
+            from gem_act_engine import load_act
             import numpy as np
             with np.load(ADAPTER, allow_pickle=False) as head:
                 if str(head['revision']) != REVISION:
                     raise ValueError('ACT and ball adapter revisions differ')
                 self.weights, self.bias, self.survey = head['weights'], head['bias'], head['survey']
-            self.policy = GemACT(self.root / 'gem-act', self.device)
+            self.policy = load_act(self.root / 'gem-act', self.device)
         elif name == 'xvla':
             from gem_xvla import GemXVLA
             self.policy = GemXVLA(self.root / 'gem-xvla', self.device)
@@ -89,7 +90,7 @@ class Worker:
             torch.cuda.synchronize()
         result.update(ms=round((time.perf_counter()-start)*1000,1),
                       setup_ms=round((start-before)*1000,1),
-                      peak_mb=round(torch.cuda.max_memory_allocated()/1048576) if cuda else None,
+                      peak_mb=round((torch.cuda.max_memory_allocated() + getattr(self.policy, 'engine_bytes', 0))/1048576) if cuda else None,
                       device=torch.cuda.get_device_name() if cuda else 'CPU')
         return result
 

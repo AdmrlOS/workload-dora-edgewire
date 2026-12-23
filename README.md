@@ -1,6 +1,6 @@
 # GEM arm demo with Dora and EdgeWire
 
-Give a simulated [GEM follower](https://joeclinton.me/gem/) a tray layout in plain English. Press Enter and watch the arm use two virtual cameras and a [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) to move and verify each cube. **Orders, stunts and replay stay in simulation.** The Orin dashboard also shows a live scene camera and has separate [physical motor controls](#control-the-physical-motors). The ARM64 image includes a local Qwen3 4B assistant, Whisper speech recognition and a Piper voice. Packing works offline without a cloud key.
+Give a simulated [GEM follower](https://joeclinton.me/gem/) a tray layout in plain English. Press Enter and watch the arm use two virtual cameras and a [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) to move and verify each cube. **Orders, stunts and replay stay in simulation.** The Orin dashboard also shows a live scene camera and has separate [physical motor controls](#control-the-physical-motors). The ARM64 image includes a local Qwen3 4B assistant, Whisper speech recognition and a natural Kokoro voice. Packing works offline without a cloud key.
 
 ## Run an order
 
@@ -40,9 +40,9 @@ The dashboard sends up to 512 characters to the simulator host. [Local rules](do
 
 ### Read the performance stats
 
-The strip under the order field shows the latest request moving through each stage: **Listen** (Whisper), **Plan** (local rules or Qwen), **Reply** (Qwen), **Speak** (Piper), **Look** (block detector) and **Move** (inverse kinematics). A running stage pulses, and a failed one turns red. Look and Move add up over the order, so “3 in 120 ms” means three scans. Speaking overlaps with motion.
+The strip under the order field shows the latest request moving through each stage: **Listen** (Whisper), **Plan** (local rules or Qwen), **Reply** (Qwen), **Speak** (Kokoro), **Look** (block detector) and **Move** (inverse kinematics). A running stage pulses, and a failed one turns red. Look and Move add up over the order, so “3 in 120 ms” means three scans. Speaking overlaps with motion.
 
-Open **Stats** for a table of every model: Whisper, Qwen, Piper, the block detector, ACT and X-VLA. It lists where each one runs, calls since startup, the last time, the median of the last 32 calls speed and memory. Memory is the resident size of the model's own process on Linux. Jetson GPU buffers are not part of it. ACT and X-VLA report their GPU peak instead. Speech speed is audio seconds per processing second. ACT and X-VLA run only from the ball demo and policy comparison.
+Open **Stats** for a table of every model: Whisper, Qwen, Kokoro, the block detector, ACT and X-VLA. It lists where each one runs, calls since startup, the last time, the median of the last 32 calls speed and memory. Memory is the resident size of the model's own process on Linux. Jetson GPU buffers are not part of it. ACT and X-VLA report their GPU peak instead. Speech speed is audio seconds per processing second. ACT and X-VLA run only from the ball demo and policy comparison.
 
 To measure Qwen on a familiar request, enable **Always use LLM** and ask “What can you see?”. That checks inventory without moving the arm. Shuffling clears the last Qwen call but keeps the table.
 
@@ -217,7 +217,7 @@ Choose **Live arm** in the viewer. While the arm mirrors the simulator, the view
 
 ## Run the container locally
 
-The [ARM64 build](Dockerfile) downloads and verifies Qwen3 4B Q4_K_M, Whisper base.en and the Piper voice. It builds `llama-server` and `whisper-server` from pinned source and includes everything in the image. The assistant runs on a provisioned Jetson GPU, or on CPU elsewhere, over a private Unix socket. The running container needs no model download for packing.
+The [ARM64 build](Dockerfile) downloads and verifies Qwen3 4B Q4_K_M, Whisper base.en and the Kokoro voice. It builds `llama-server` and `whisper-server` from pinned source and includes everything in the image. The assistant runs on a provisioned Jetson GPU, or on CPU elsewhere, over a private Unix socket. The running container needs no model download for packing.
 
 ```sh
 docker buildx build --platform linux/arm64 --load -t dora-arm:local .

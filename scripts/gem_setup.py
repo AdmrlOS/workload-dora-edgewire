@@ -15,6 +15,10 @@ ASSETS = {
         '385f820def300c5e5a49f79241a0ba236e03f2edd1e689b8f3dc705c9b02a7a3',
 }
 
+TENSORRT = ('https://pypi.nvidia.com/tensorrt-cu13-libs/'
+            'tensorrt_cu13_libs-11.5.0.63-py3-none-manylinux_2_35_aarch64.whl'
+            '#sha256=40787f61b12232cf53658e8404adadf2315f05d6fa6f52cc294efad6dcd85b97')
+
 
 def install_runtime(folder):
     # Preserve the existing Jetson Python 3.13 CUDA environment across rollouts.
@@ -28,7 +32,8 @@ def install_runtime(folder):
     temp.mkdir(exist_ok=True)
     subprocess.run([str(python), '-m', 'pip', 'install', '--only-binary=:all:', '--no-cache-dir',
                     '--timeout', '120', wheel, 'pillow==12.1.1', 'safetensors==0.7.0',
-                    'numpy==2.3.5', 'tokenizers==0.22.2'],check=True,env={**os.environ,'TMPDIR':str(temp)})
+                    'numpy==2.3.5', 'tokenizers==0.22.2',
+                    TENSORRT, 'tensorrt-cu13-bindings==11.5.0.63', 'onnx==1.24.0', 'onnxscript==0.7.2'],check=True,env={**os.environ,'TMPDIR':str(temp)})
 
 
 def install(root):
@@ -57,3 +62,6 @@ if __name__ == '__main__':
     if args.runtime:
         install_runtime(args.runtime)
     install(args.directory)
+    if args.runtime:
+        engine = Path(__file__).with_name('gem_act_engine.py')
+        subprocess.run([str(args.runtime/'bin/python'), '-I', str(engine), str(args.directory)], check=True)

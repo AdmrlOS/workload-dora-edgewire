@@ -9,7 +9,7 @@ from dora_arm.assistant import _FUTURE, _PREMATURE, faithful, layout
 from dora_arm.datagram import MAX_SNAPSHOT
 from dora_arm.local_llm import LocalModel, completion_stats, decode, prompt, server_command, server_env
 from dora_arm.local_voice import (
-    LocalVoice, clean_transcript, piper_command, sanitize_speak_text, validate_wav_b64, whisper_command,
+    LocalVoice, clean_transcript, sanitize_speak_text, validate_wav_b64, whisper_command,
 )
 from dora_arm.model import tool_tip
 from dora_arm.runtime_stats import Trace
@@ -111,8 +111,6 @@ class RequestTests(unittest.TestCase):
         cpu_w = whisper_command('/usr/local/bin/whisper-server', '/opt/llm/w.bin', 9123, False)
         self.assertIn('--no-gpu', cpu_w)
         self.assertNotIn('-fa', cpu_w)
-        pc = piper_command('/usr/local/bin/piper', '/opt/llm/piper/m.onnx')
-        self.assertIn('--json-input', pc)
         state = {}
         v = LocalVoice(state, Trace(state))
         self.assertFalse(v.state['stt_available'])
@@ -446,7 +444,7 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
             await self.plan('What is in the package? '+'🌞'*125, force_llm=True)
         for row in self.a.state['history']:
             row['spoken'] = row['done'] = 'x'*180
-        for name in ('whisper', 'qwen', 'piper', 'vision', 'act', 'xvla'):
+        for name in ('whisper', 'qwen', 'kokoro', 'vision', 'act', 'xvla'):
             self.h.skill.trace.record(name, 12345.67, 123.45)
         for name in ('listen', 'plan', 'reply', 'speak', 'see', 'move'):
             with self.h.skill.trace.stage(name, 'Qwen3 4B · corrected by rules'):

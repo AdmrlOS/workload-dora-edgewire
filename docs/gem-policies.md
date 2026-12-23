@@ -32,7 +32,7 @@ This is a single visual observation at a fixed survey pose followed by local fee
 | Policy | Pinned revision | Native prediction |
 | --- | --- | --- |
 | [ACT](https://huggingface.co/jclinton1/act-gem-stack-blocks-three-200k-val) | `286b0390b673612e427bf9d45168b1bbea20d31b` | 100 × 8, FP32 |
-| [X-VLA](https://huggingface.co/jclinton1/xvla-gem-stack-blocks-three-2cam-full-bnb-100k) | `6129cf5aeaede83a69531d654e76b7511ae55ae8` | 30 × 8, BF16, ten denoising steps, seed 42 |
+| [X-VLA](https://huggingface.co/jclinton1/xvla-gem-stack-blocks-three-2cam-full-bnb-100k) | `6129cf5aeaede83a69531d654e76b7511ae55ae8` | 30 × 8, BF16, two denoising steps, seed 42 |
 
 Both use [three-block demonstrations](https://huggingface.co/datasets/jclinton1/gem_stack_blocks_three_20260502_194746) at 30 Hz, external RGB then wrist RGB. X-VLA uses the training prompt “stack blocks three”. Pose order is J1 through J7 in degrees, then calibrated gripper 0–100. Linear gap conversion is a simulation approximation. The raw block policies never supply motion to the simulator or a physical arm. Model files have no license listed in the pinned configs. Keep them on the provisioned volume and review terms before redistribution.
 
@@ -58,7 +58,7 @@ setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs env HOME="$D" 
 setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs env HOME="$D" /opt/venv/bin/python /opt/demo/scripts/gem_xvla_setup.py "$D/gem-xvla"
 ```
 
-Restart the workload after provisioning. When `/dev/nvmap` and the runtime are available, the entrypoint launches a separate unprivileged worker with the GPU group. The Dora graph clears supplemental groups. Startup requires no downloads and initiates no motion. Check which additional device nodes your CUDA configuration exposes. The application has no physical driver. An unprovisioned image supports offline fulfilment, manual control and scripted simulation.
+Restart the workload after provisioning. When `/dev/nvmap` and the runtime are available, the entrypoint launches a separate unprivileged worker with the GPU group. The Dora graph clears supplemental groups. The setup also compiles ACT with TensorRT for that GPU and refuses the result if it differs from PyTorch by more than 0.2°. Without a compiled engine ACT runs in PyTorch: 48 ms per camera pair on an Orin Nano instead of 18 ms. Compiling needs about 3 GB of free memory, so stop the planner first by setting `GEM_LLM_SERVER` to a missing path. Startup requires no downloads and initiates no motion. Check which additional device nodes your CUDA configuration exposes. The application has no physical driver. An unprovisioned image supports offline fulfilment, manual control and scripted simulation.
 
 ## Reproduce the ACT ball adapter
 

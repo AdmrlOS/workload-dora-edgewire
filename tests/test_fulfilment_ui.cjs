@@ -65,7 +65,7 @@ function dashboard() {
   stats.assistant.last_llm = {decode_tps: 11.29, prompt_tps: 20.01, prompt_tokens: 37,
     cached_tokens: 510, generated_tokens: 5, prompt_ms: 1849, decode_ms: 354.3, ms: 2220};
   stats.assistant.llm_calls = 1;
-  Object.assign(stats.state.current.gem, {voice: {stt_model: 'Whisper base.en', tts_voice: 'Piper lessac',
+  Object.assign(stats.state.current.gem, {voice: {stt_model: 'Whisper base.en', tts_voice: 'Kokoro Heart',
     stt_runtime: 'local GPU', tts_available: false}, models: ['act'],
     perf: {whisper: {calls: 3, ms: 212.4, p50: 190, rate: 14.2}},
     pipeline: {listen: {by: 'Whisper base.en', status: 'done', ms: 212.4, n: 1},
@@ -88,7 +88,7 @@ function dashboard() {
   const text = id => stats.$(id).textContent;
   assert.deepEqual(['on', 'calls', 'ms', 'p50', 'rate'].map(k => text('perf-whisper-' + k)),
     ['local GPU', '3', '212 ms', '190 ms', '14.2× real time']);
-  assert.deepEqual([text('perf-act-on'), text('perf-xvla-on'), text('perf-piper-ms')], ['Standby', 'Not installed', '—']);
+  assert.deepEqual([text('perf-act-on'), text('perf-xvla-on'), text('perf-kokoro-ms')], ['Standby', 'Not installed', '—']);
   assert.deepEqual([text('pipe-see-ms'), text('pipe-move-ms'), text('pipe-reply-ms')], ['3 in 90.0 ms', 'Running', '']);
   assert.match(stats.$('pipe-move').className, /active/);
   assert.equal(read('cpu'), '1.45 cores');
