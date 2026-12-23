@@ -89,3 +89,34 @@ for(const close of [false,true]){
   }
 }
 console.log('GEM joints, optical frames, wrist tracking, tray coverage and resolution passed.');
+
+// Bench view. Check a separately observed pose against the recording, after
+// removing the difference in framing with a single scale and translation.
+{
+  const {axes,defaults,angle}=require('../www/arm-encoders.js'),map=defaults();
+  const physical=camera({physical:true});
+  physical.installModel(model);
+  assert.equal(Math.max(...physical.groups.map(g=>g.link)),4);
+  assert(physical.groups.every(g=>['stand','body'].includes(g.part)));
+  const pose=ticks=>{
+    const q=ticks.map((t,i)=>(axes[i].base+angle(map[i],i,t))*Math.PI/180);
+    physical.setState([...q,0,0,0,.04],geometry,null,{});
+    const {frames}=ArmView.gemPose(physical.q,geometry);
+    const pixel=(i,p)=>physical.project(ArmView.point(frames[i],p));
+    // Outer faces of the two yokes and the end of the printed fourth link.
+    return [pixel(1,[.011,0,0]),pixel(3,[0,-.0085,0]),pixel(3,[0,.03355,-.1428])];
+  };
+  const [shoulder,,tip]=pose([1136,2190,3921,3101]),initial=physical.camera.eye;
+  const scale=(663-234)/(tip[1]-shoulder[1]);
+  const toScene=p=>p.map((v,i)=>[671,234][i]+scale*(v-shoulder[i]));
+  // Recorded frame nearest sample 2088. All four axes moved away from rest.
+  const [,elbow,end]=pose([4470,2573,3273,2964]);
+  assert.deepEqual(physical.camera.eye,initial,'The stand stays fixed when the arm fits in view');
+  assert(distance(toScene(elbow),[511,454])<16,'Elbow bolt center follows the observed twist');
+  assert(distance(toScene(end),[466,655])<16,'Free end follows the observed bend');
+  pose([1136,4200,3921,3101]);
+  for(const p of [...physical.points,[0,0,0]]){
+    const [x,y]=physical.project(p);
+    assert(x>0&&x<320&&y>0&&y<180,'Keep the raised arm and foot of the stand in view');
+  }
+}

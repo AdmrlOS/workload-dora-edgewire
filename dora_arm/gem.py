@@ -58,7 +58,8 @@ def load_percent():
 
 
 class Skill:
-    def __init__(self, store, gate, on_command, captures):
+    def __init__(self, store, gate, on_command, captures, *, motor_viewer=None):
+        self.motor_viewer = motor_viewer
         self.store, self.gate, self.on_command, self.captures = store, gate, on_command, captures
         self.socket = os.getenv('GEM_SOCKET')
         self.running = None
@@ -73,9 +74,19 @@ class Skill:
         self.trace = Trace(self.state)
         self.assistant = Assistant(self)
         self.voice = LocalVoice(self.state, self.trace)
-        self.arm = Arm(self.state, self.frame, store.watched)
+        self.scene = None
+        self.arm = Arm(self.state, self.frame, self.follow_allowed, has_realtime=motor_viewer is not None)
         store.gem = self.state
         store.stop_skill = self.stop
+
+    def camera_ready(self):
+        return self.scene is not None and self.scene.live()
+
+    def follow_allowed(self, session):
+        # Never hand the physical motors to another viewer or a task's
+        # independent simulator session, even if the first tab is still open.
+        return self.store.watched(session) and (self.arm.demo or (
+            self.gate.status(session)['owned'] and not self.state['active'] and self.camera_ready()))
 
     def frame(self):
         s = self.store.snapshot()
@@ -257,7 +268,7 @@ class Skill:
             self.state.update(active=False, seconds=round(time.monotonic()-start,2))
             self.ready.set()
 
-    async def dispatch(self, data):
+    async def dispatch(self, data, *, from_agent=False):
         if not isinstance(data, dict) or data.get('boot') != self.store.boot_id:
             raise ValueError('Reconnect to the current simulator')
         op = data.get('op')
@@ -265,7 +276,18 @@ class Skill:
             self.stop(data.get('id'))
             return dict(ok=True)
         if op == 'arm':
-            return await self.arm.dispatch(data)
+            if not self.arm.demo and data.get('action') in ('hold', 'move', 'follow', 'align', 'drive'):
+                if not self.camera_ready():
+                    raise ValueError('Wait for the live scene camera.')
+                if self.state['active'] or self.captures and self.captures.blocks_motion:
+                    raise ValueError('Stop the simulator task or replay before moving hardware.')
+                if data['action'] == 'follow' and any(abs(v)>1e-5 for v in self.frame()['velocities']):
+                    raise ValueError('Wait for the simulator to stop before following.')
+            via_admiral = (self.arm.admiral and from_agent and self.motor_viewer is not None
+                           and self.motor_viewer(data))
+            return await self.arm.dispatch(data, via_admiral=via_admiral)
+        if not self.arm.demo and self.arm.follower and op in ('start', 'pack', 'execute', 'resume', 'scene', 'plan'):
+            raise ValueError('Stop physical following before starting a simulator task.')
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
             return await self.assistant.dispatch(data)
         if op == 'transcribe':
@@ -326,6 +348,12 @@ class Skill:
             raise web.HTTPUnsupportedMediaType()
         try:
             data = await request.clone(client_max_size=MAX_BODY).json()
-            return web.json_response(await self.dispatch(data))
+            # Admiral opens the private service inside the workload network
+            # namespace. Use socket endpoints directly, never forwarded headers.
+            transport = request.transport
+            peer = transport and transport.get_extra_info('peername')
+            local = transport and transport.get_extra_info('sockname')
+            from_agent = bool(peer and local and peer[0] == local[0] == '127.0.0.1')
+            return web.json_response(await self.dispatch(data, from_agent=from_agent))
         except (ValueError, OverflowError, OSError, TypeError) as exc:
             return web.json_response(dict(error=str(exc)[:160]),status=400)

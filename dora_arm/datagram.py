@@ -39,6 +39,26 @@ class DatagramService(asyncio.DatagramProtocol):
         for address, peer in list(self.peers.items()):
             if self.clock()-peer['seen'] > 2: self.drop(address)
 
+    def motor_viewer(self, data):
+        """Match the two private EdgeWire services on the opted-in device.
+
+        Only the loopback arm-realtime peer gets this session's challenges.
+        A WebSocket viewer, API snapshot or HTTP header cannot vouch for it.
+        """
+        now = self.clock()
+        for address, peer in self.peers.items():
+            session = peer['session']
+            if (address[0] != '127.0.0.1' or not 0 <= now-peer['seen'] < 2
+                    or session.id != data.get('session') or peer['client'] != data.get('client')):
+                continue
+            # Opening a cold reliable tunnel can take seconds. A panel open
+            # acquires no rights for later operations and sends no bus command.
+            if data.get('action') == 'unlock':
+                return True
+            return any(token == data.get('freshness_token') and now < deadline
+                       for token, deadline in session.challenges)
+        return False
+
     def datagram_received(self, packet, address):
         if len(packet) > MAX_DATAGRAM: return
         try:

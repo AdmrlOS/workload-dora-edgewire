@@ -106,6 +106,9 @@ type gateway struct {
 	fox     *foxgloveProxy
 	gemDial func(context.Context, string) (link, error)
 	gemBusy atomic.Bool
+
+	cameraViewers atomic.Int32
+	motorSession  atomic.Pointer[gemSession]
 }
 
 // Report only stable SDK error fields. Wrapped errors and reasons may contain
@@ -496,6 +499,7 @@ func (g *gateway) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/session", g.setup)
 	mux.HandleFunc("/api/gem", g.gem)
+	mux.HandleFunc(sceneCameraPath, g.sceneCamera)
 	mux.HandleFunc("/api/plan", g.planSkill)
 	mux.HandleFunc("/wt", g.upgrade)
 	mux.HandleFunc("/viewer/foxglove", g.foxgloveStatus)
@@ -518,7 +522,7 @@ func (g *gateway) handler() http.Handler {
 	for path, name := range map[string]string{"/": "index.html", "/app.js": "app.js", "/recording.js": "recording.js", "/auth-ui.js": "auth-ui.js", "/datagram-transport.js": "datagram-transport.js",
 		"/dora-logo.svg":        "dora-logo.svg",
 		"/admiral-logo-ink.svg": "admiral-logo-ink.svg", "/admiral-icon.svg": "admiral-icon.svg", "/Archivo.woff2": "Archivo.woff2", "/IBMPlexMono-Regular.woff2": "IBMPlexMono-Regular.woff2", "/paper-tile.webp": "paper-tile.webp",
-		"/fulfilment.js": "fulfilment.js", "/gem-policy.js": "gem-policy.js", "/arm-motors.js": "arm-motors.js", "/gem-handoff.js": "gem-handoff.js", "/cameras.js": "cameras.js", "/arm-gl.js": "arm-gl.js", "/gem.bin": "gem.bin", "/gem-credits.txt": "gem-credits.txt", "/style.css": "style.css", "/foxglove.html": "foxglove.html", "/foxglove-client.js": "foxglove-client.js"} {
+		"/fulfilment.js": "fulfilment.js", "/gem-policy.js": "gem-policy.js", "/arm-motors.js": "arm-motors.js", "/arm-encoders.js": "arm-encoders.js", "/gem-handoff.js": "gem-handoff.js", "/cameras.js": "cameras.js", "/arm-gl.js": "arm-gl.js", "/gem.bin": "gem.bin", "/gem-credits.txt": "gem-credits.txt", "/style.css": "style.css", "/foxglove.html": "foxglove.html", "/foxglove-client.js": "foxglove-client.js"} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != path {
 				http.NotFound(w, r)

@@ -42,6 +42,17 @@ if gpu_group is not None and python.is_file():
 # may the service open serial ports. An adapter can be plugged in later, so take
 # the group from the ports the board always has.
 groups = [gpu_group] if gpu_group is not None else []
+# A USB camera may use a different group from the Tegra GPU. Never add gid 0.
+if os.getuid() == 0 and os.getenv('GEM_SCENE_CAMERA') != 'off':
+    from dora_arm.scene_camera import device
+    camera = device()
+    if camera:
+        try:
+            gid = camera.stat().st_gid
+            if gid and str(gid) not in groups:
+                groups.append(str(gid))
+        except OSError:
+            pass  # The camera can be unplugged at any time.
 token = Path(os.environ.get('GEM_ARM_TOKEN_FILE', '/admrl/secrets/gem-arm-token'))
 if os.getuid() == 0 and token.is_file():
     private = runtime / 'arm-token'
@@ -49,6 +60,7 @@ if os.getuid() == 0 and token.is_file():
     os.chown(private, 10001, 10001)
     private.write_bytes(token.read_bytes())
     os.environ['GEM_ARM_TOKEN_FILE'] = str(private)
+if os.getuid() == 0 and (token.is_file() or os.getenv('GEM_ARM_ADMIRAL') == '1'):
     ports = [os.stat(p).st_gid for pattern in ('ttyACM*', 'ttyUSB*', 'ttyTHS*', 'ttyS*') for p in Path('/dev').glob(pattern)]
     groups += sorted({str(gid) for gid in ports if gid})
 command = ["/usr/local/bin/dora", "run", "dataflow.yml"]

@@ -2,11 +2,12 @@
 'use strict';
 window.ArmView = class ArmView {
   constructor(canvas,options={}) {
-    this.pov=!!options.pov;
-    this.head=!!options.head;
+    this.physical=!!options.physical;
+    this.pov=!this.physical&&!!options.pov;
+    this.head=!this.physical&&!!options.head;
     this.optical=this.pov||this.head;
     this.resolution=this.head?[1920,1080]:this.pov?[1280,720]:null;
-    this.driveMode=true;this.sensitivity=1;
+    this.driveMode=!this.physical;this.sensitivity=1;
     this.canvas=canvas;this.gl=canvas.getContext('webgl',{antialias:!this.optical,alpha:false});
     if(!this.gl) throw Error('WebGL is unavailable in this browser');
     this.q=null;this.geometry={base_height:.22,links:[.44,.36,.16]};this.scene={};this.pickupKey=null;
@@ -44,7 +45,7 @@ window.ArmView = class ArmView {
     canvas.addEventListener('pointerdown',e=>{
       if(!this.q||this.head)return;
       canvas.focus?.();
-      const hit=!e.altKey&&e.button===0?(this.pov||this.driveMode?{kind:'drive',label:'Drive gripper · drag across the tray'}:this.pick(e.clientX,e.clientY)):null;
+      const hit=!e.altKey&&e.button===0?(!this.physical&&(this.pov||this.driveMode)?{kind:'drive',label:'Drive gripper · drag across the tray'}:this.pick(e.clientX,e.clientY)):null;
       if(hit){this.selected=hit;this.onSelect?.(hit);this.draw();}
       const active=hit&&this.onEdit?.({phase:'start',...hit,positions:this.q.slice(),point:this.points.at(-1).slice()});
       if(this.pov&&!hit)return;
@@ -102,9 +103,14 @@ window.ArmView = class ArmView {
     Object.assign(this,close?{yaw:Math.PI/2,pitch:.88,distance:.565}:{yaw:1.98,pitch:.64,distance:1.09});
   }
   setState(positions,geometry,ball,scene){if(!Array.isArray(positions)||![6,8].includes(positions.length)||!positions.every(Number.isFinite))return;const gem=positions.length===8;
+    if(this.physical){
+      if(!gem)return;
+      ball=null;scene={};
+    }
     if(gem!==this.gem||!!scene?.blocks!==!!this.scene.blocks){
       this.gem=gem;this.trayView=false;
-      if(scene?.blocks)this.framePackingTray();
+      if(this.physical)Object.assign(this,{distance:1,yaw:2.18,pitch:.19});
+      else if(scene?.blocks)this.framePackingTray();
       else Object.assign(this,gem?{distance:1.02,yaw:-1.28,pitch:.68}:{distance:2.25,yaw:-.95,pitch:.60});
     }
     // The cameras are rendered from measurements. An unchanged pose needs
@@ -138,13 +144,23 @@ window.ArmView = class ArmView {
   pick(x,y){
     if(!this.points)return null;
     const projected=this.points.map(p=>this.project(p));
-    if(Math.hypot(x-projected.at(-1)[0],y-projected.at(-1)[1])<28)return {kind:'tool',label:'Tool · drag in the view plane'};
+    if(!this.physical&&Math.hypot(x-projected.at(-1)[0],y-projected.at(-1)[1])<28)return {kind:'tool',label:'Tool · drag in the view plane'};
+    let closest=null,best=18;
     for(let i=projected.length-2;i>=0;i--){
       const a=projected[i],b=projected[i+1],dx=b[0]-a[0],dy=b[1]-a[1];
       const t=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy||1)));
+      if(this.physical){
+        const distance=Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy);
+        if(distance<best){
+          best=distance;
+          closest={kind:'joint',index:i,label:['J1 Shoulder rotation','J2 Shoulder hinge','J3 Upper arm twist','J4 Elbow hinge'][i]+' · drag to rotate'};
+        }
+        continue;
+      }
       if(Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy)<18){if(this.gem)return {kind:'joint',index:i,label:['Shoulder pitch','Shoulder roll','Upper arm twist','Elbow','Forearm twist','Wrist pitch','Wrist roll'][i]+' · drag to rotate'};
         const index=Math.min(i+1,3);return {kind:'joint',index,label:['Base','Shoulder','Elbow','Wrist pitch'][index]+' · drag to rotate'};}
     }
+    if(this.physical)return closest;
     if(this.gem)return null;
     const base=this.project([0,0,.1]);
     return Math.hypot(x-base[0],y-base[1])<30?{kind:'joint',index:0,label:'Base · drag to rotate'}:null;
@@ -247,6 +263,7 @@ window.ArmView = class ArmView {
     // Work surface with a 50 mm reference grid and a low, lined pickup tray.
     this.block(base,[.10,.05,-.014],[1.02,1.02,.024],[.15,.2,.28]);
     this.render(this.grid,this.mul(this.T(.10,.05,0),this.S(1/3,1/3,1)),[.22,.28,.37],this.gl.LINES);
+    if(this.physical){this.contactShadow(0,0,.11,.56);return;}
     if(this.scene.blocks)this.packingBench(base,this.scene.blocks);
     if(this.pickupSurface){
       this.render(this.pickupSurface,base,[.255,.33,.42]);
@@ -313,6 +330,16 @@ window.ArmView = class ArmView {
     for(let i=2;i<vertices.length;i+=6)if(data[i]>0)vertices[i]+=shift;
     return vertices;
   }
+  // The printed shoulder and twist housings on this arm are white, with
+  // dark vents and red servo inserts. Leave the shared model untouched.
+  static physicalColor({part,link,color}){
+    if(part==='body'&&(link===1||link===3)){
+      const [r,g,b]=color;
+      if(r<.12&&g<.12&&b<.12)return [.98,.98,1];
+      if(r>.95&&b<.05&&g>.4)return g>.9?[.12,.12,.14]:[.64,.08,.11];
+    }
+    return color;
+  }
   installModel(model){
     const gl=this.gl;
     const upload=(type,data)=>{
@@ -323,8 +350,10 @@ window.ArmView = class ArmView {
     };
     this.gemScale=this.S(model.scale,model.scale,model.scale);
     // The wide camera in this scene has its own post, off the arm.
-    this.groups=model.groups.filter(g=>g.part!=='headMount').map(g=>({
-      standData:g.part==='stand'?g.data:null,link:g.link,part:g.part,side:g.side,pivot:g.pivot,color:g.color,count:g.indices,
+    this.groups=model.groups.filter(g=>this.physical?
+      g.part==='stand'||g.part==='body'&&g.link<=4:g.part!=='headMount').map(g=>({
+      standData:g.part==='stand'?g.data:null,link:g.link,part:g.part,side:g.side,pivot:g.pivot,
+      color:this.physical?ArmView.physicalColor(g):g.color,count:g.indices,
       buffer:upload(gl.ARRAY_BUFFER,g.data),elements:upload(gl.ELEMENT_ARRAY_BUFFER,g.triangles)
     }));
     this.draw();
@@ -364,9 +393,27 @@ window.ArmView = class ArmView {
       gl.uniform3fv(this.color,highlight?[.12,.4,.98]:g.color);
       gl.drawElements(gl.TRIANGLES,g.count,gl.UNSIGNED_SHORT,0);
     }
-    if(!this.pov)this.lens(wrist,this.geometry.cameras.wrist);
+    if(!this.physical&&!this.pov)this.lens(wrist,this.geometry.cameras.wrist);
   }
 
+  physicalCamera(points,aspect,f){
+    // Match the recorded bench perspective. Keep the post fixed during
+    // normal motion, widening only when a link approaches a viewport edge.
+    const top=Math.max(...points.map(p=>p[2]))+.05;
+    const center=[0,.07,top/2],cx=Math.cos(this.yaw),sx=Math.sin(this.yaw),
+      cp=Math.cos(this.pitch),sp=Math.sin(this.pitch);
+    let distance=1.17;
+    for(const [x,y,z] of [...points,[0,0,0]]){
+      // Project into the orbit camera basis. A 55 mm margin around each
+      // joint covers the housing between this origin and the next.
+      const along=cx*x+sx*(y-center[1]),side=cx*(y-center[1])-sx*x;
+      const height=cp*(z-center[2])-sp*along,depth=sp*(z-center[2])+cp*along;
+      distance=Math.max(distance,depth+Math.max(
+        f*Math.abs(side)/aspect+.055*Math.hypot(1,f/aspect),
+        f*Math.abs(height)+.055*Math.hypot(1,f)));
+    }
+    return {center,distance};
+  }
   draw(){
     const gl=this.gl,box=this.canvas.getBoundingClientRect(),ratio=Math.min(devicePixelRatio||1,2);
     const optics=this.gem&&this.optical&&this.geometry.cameras[this.head?'head':'wrist'];
@@ -378,7 +425,15 @@ window.ArmView = class ArmView {
     if(!this.q)return;
     const pose=this.gem?ArmView.gemPose(this.q,this.geometry):null;
     let center=this.gem?(this.trayView?[.188,.14,.025]:[.14,.08,.215]):[.2,0,.38],upVector=[0,0,1];
-    const d=this.distance*(this.gem?Math.max(1,.9*height/width):1);
+    let d=this.distance*(this.gem?Math.max(1,.9*height/width):1);
+    const physicalF=1/Math.tan(.55/2);
+    if(this.physical){
+      // The fifth origin marks the end of the fourth link. Include the stand
+      // and keep a raised arm in view without resetting the operator's zoom.
+      pose.points.length=5;
+      const fit=this.physicalCamera(pose.points,width/height,physicalF);
+      center=fit.center;d=this.distance*fit.distance;
+    }
     let eye=[center[0]+d*Math.cos(this.pitch)*Math.cos(this.yaw),center[1]+d*Math.cos(this.pitch)*Math.sin(this.yaw),center[2]+d*Math.sin(this.pitch)];
     if(this.head){
       if(this.gem){
@@ -402,7 +457,7 @@ window.ArmView = class ArmView {
     const norm=v=>{const n=Math.hypot(...v);return v.map(x=>x/n);},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
     const z=norm(eye.map((x,i)=>x-center[i])),x=norm(cross(upVector,z)),y=cross(z,x);
     const view=[x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1],aspect=this.canvas.width/this.canvas.height,
-      f=optics ? aspect/Math.tan(optics.hfov_deg*Math.PI/360) : 1/Math.tan((this.optical ? .95 : .67)/2),near=this.optical ? .003 : .025,far=25;
+      f=this.physical?physicalF:optics?aspect/Math.tan(optics.hfov_deg*Math.PI/360):1/Math.tan((this.optical ? .95 : .67)/2),near=this.optical ? .003 : .025,far=25;
     this.camera={eye,x,y,z,f,aspect};
     this.vp=this.mul([f/aspect,0,0,0,0,f,0,0,0,0,-(far+near)/(far-near),-1,0,0,-2*far*near/(far-near),0],view);
     if(this.gem){

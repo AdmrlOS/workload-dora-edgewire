@@ -50,10 +50,12 @@ class Servo:
 
     model = property(lambda self: word(self.registers, 3))
     position = property(lambda self: word(self.registers, 56))
+    goal = property(lambda self: word(self.registers, 42))
     low = property(lambda self: word(self.registers, 9))
     high = property(lambda self: word(self.registers, 11))
     torque = property(lambda self: self.registers[40])
     moving = property(lambda self: self.registers[66] != 0)
+    stationary = property(lambda self: not self.moving and (word(self.registers, 58) & 0x7fff) == 0)
     identified = property(lambda self: self.registers[2] == 0 and self.model in MODELS
                           and self.registers[5] == self.id)
     # Phase bit 2 selects 1 or 50 encoder counts per second per speed unit.
@@ -95,6 +97,7 @@ class Servo:
     def snapshot(self, target):
         speed = (word(self.registers, 58) & 0x7fff)*self.ticks_per_unit*360/4096
         return dict(id=self.id, name=self.name, model=MODELS.get(self.model, f'Model 0x{self.model:04X}'),
+                    offset=word(self.registers, 31), phase=self.registers[18],
                     position=self.position, low=self.low, high=self.high, speed=round(speed, 1),
                     torque=self.torque == 1, moving=self.moving, voltage=self.registers[62]/10,
                     temperature=self.registers[63], issue=self.issue, target=target)
@@ -158,8 +161,8 @@ class ServoBus:
                 self.targets.pop(i, None)
             self.units[i] = unit
 
-    def command(self, action, servo, data, allowed):
-        unit = self.units.get(servo)
+    def command(self, action, servo, data, allowed, *, drive=None):
+        unit = self.units.get(servo) if type(servo) is int else None
         if unit is None:
             return 'Unknown servo ID.'
         if action == 'move':
@@ -174,7 +177,8 @@ class ServoBus:
                 return None
             if not allowed():
                 return 'Command expired.'
-            self.units[servo] = self._move(unit, target, speed, ramp, allowed)
+            self.units[servo] = self._move(unit, target, speed, ramp, allowed, data.get('follow'),
+                                           data.get('bounds'), drive)
             self.targets[servo] = target
             self.message = f'ID {servo} confirmed its goal.'
         elif action == 'release':
@@ -187,18 +191,65 @@ class ServoBus:
             return 'Unknown STS action.'
         return None
 
-    def _move(self, old, target, speed, ramp, allowed):
+    def temporary_offset(self, servo, offset, allowed):
+        # Only called with the fixed profile offset. Address 55 stays locked.
+        # Do not write torque, a goal or a calibration-to-midpoint command.
+        current = self.inspect(servo.id)
+        current.check(servo)
+        r = current.registers
+        if (current.torque or not current.stationary or current.position != servo.position
+                or r[55] != 1 or r[8] != 1 or word(r,31) != 0 or not 0 < offset < 2048):
+            return 'Check the unloaded servo and EEPROM lock.'
+        if not allowed():
+            return 'Command expired.'
+        expected = bytearray(r[:34])
+        expected[31:33] = bytes(split(offset))
+        self._write(current, 31, split(offset))
+        time.sleep(.012)
+        after = self.inspect(servo.id)
+        if (after.registers[:34] != expected or after.issue or after.torque or not after.stationary
+                or after.position != (current.position-offset) % 4096):
+            raise ArmError('Could not verify temporary position offset. Check power and calibration.')
+        self.units[servo.id] = after
+        return None
+
+    def _move(self, old, target, speed, ramp, allowed, follow, bounds, drive=None):
+        # The full-bus poll validated old against the reviewed reading. A goal
+        # write can energize the servo even before an explicit torque write.
+        def check_drive(live):
+            if drive is None:
+                return
+            expected, lead = drive
+            if (live.torque != old.torque or not bounds[0] <= target <= bounds[1]
+                    or abs(target-live.position) > lead or abs(expected-live.position) > lead
+                    or not live.torque and (live.position != expected or not live.stationary)
+                    or live.torque and (live.goal != self.targets.get(live.id)
+                                        or abs(live.goal-live.position) > lead+4)):
+                raise ArmError('Servo changed before the slider command. Check the arm.')
+
         current = self.inspect(old.id)
         current.check(old)
+        check_drive(current)
+        if bounds and not bounds[0] <= current.position <= bounds[1]:
+            raise ArmError('Servo outside marked travel.')
         if current.torque != old.torque:
             raise ArmError('Torque state changed. Check and rescan.')
+        # A poll or an external torque loss can occur between the parent's
+        # follow decision and this worker's write. Do not silently re-engage.
+        if follow is not None:
+            if bool(current.torque) != follow['torque']:
+                raise ArmError('Servo torque changed. Check and rescan.')
+            if abs(target-current.position) > follow['step']:
+                raise ArmError('Servo moved outside the follow step. Check and rescan.')
         # Never send zero: its meaning depends on the firmware.
-        units = max(1, int(speed*4096/360/current.ticks_per_unit+.5))
+        units = max(1, int(speed*4096/360/current.ticks_per_unit+(0 if follow or bounds else .5)))
         payload = bytes([ramp, *split(target), 0, 0, *split(units)])
 
         def readback():
             live = self.inspect(current.id)
             live.check(current)
+            if bounds and not bounds[0] <= live.position <= bounds[1]:
+                raise ArmError('Servo outside marked travel.')
             if live.registers[41:48] != payload:
                 raise ArmError('Could not confirm the new goal. Check the arm before retrying.')
             return live
@@ -212,6 +263,7 @@ class ServoBus:
         if not after.torque:
             if current.torque:
                 raise ArmError('Torque dropped during motion. Check the joint.')
+            check_drive(after)
             if not allowed():
                 raise ArmError('Command expired before torque was enabled.')
             self._write(after, 40, [1])

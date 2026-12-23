@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,9 +12,92 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestGEMMotorSessionReusesOnlyVerifiedStream(t *testing.T) {
+	for _, finish := range []string{"logout", "idle", "lost response"} {
+		t.Run(finish, func(t *testing.T) {
+			g := gemGateway(t)
+			var dials, requests atomic.Int32
+			client, peer := net.Pipe()
+			defer peer.Close()
+			g.gemDial = func(ctx context.Context, token string) (link, error) {
+				if dials.Add(1) != 1 || token != "admrl_ew_test-secret" {
+					t.Error("Unexpected dial or grant")
+					return nil, errors.New("extra dial")
+				}
+				return verifiedFoxgloveLink{client}, nil
+			}
+			const first = `{"op":"arm","boot":"stale"}`
+			const second = `{"op":"arm","action":"move","feedback_ms":1000}`
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				defer peer.Close()
+				peer.SetDeadline(time.Now().Add(5 * time.Second))
+				reader := bufio.NewReader(peer)
+				for _, want := range []string{first, second} {
+					req, err := http.ReadRequest(reader)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					data, err := io.ReadAll(req.Body)
+					req.Body.Close()
+					if err != nil || string(data) != want || req.Close || req.Header.Get("Authorization") != "" {
+						t.Error("Motor POST altered or sent without keep-alive")
+					}
+					if requests.Add(1) == 2 && finish == "lost response" {
+						return
+					}
+					io.WriteString(peer, "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}")
+				}
+				if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+					t.Error("Expected connection to close", err)
+				}
+			}()
+			ctx, cancel := context.WithCancel(context.Background())
+			resp := gemCall(g, gemRequest(first).WithContext(ctx))
+			cancel()
+			if resp.Code != 400 {
+				t.Fatal("Warm-up failed", resp.Code)
+			}
+			s := g.motorSession.Load()
+			if s == nil || s.ctx.Err() != nil {
+				t.Fatal("Session ended with first browser request")
+			}
+			resp = gemCall(g, gemRequest(second))
+			if finish == "lost response" {
+				if resp.Code != 502 {
+					t.Fatal("Expected failed move", resp.Code)
+				}
+			} else if resp.Code != 400 || g.motorSession.Load() != s {
+				t.Fatal("Second request did not use the same grant and connection")
+			}
+			switch finish {
+			case "logout":
+				g.auth.signOut(context.Background())
+				if gemCall(g, gemRequest(first)).Code != 401 {
+					t.Error("Motor grant reused after sign-out")
+				}
+			case "idle":
+				s.idle.Reset(time.Millisecond)
+			}
+			awaitAuth(t, func() bool { return g.motorSession.Load() == nil })
+			select {
+			case <-closed:
+			case <-time.After(2 * time.Second):
+				t.Error("Motor connection leaked")
+			}
+			if dials.Load() != 1 || requests.Load() != 2 {
+				t.Error("Expected one connection and exactly two POSTs")
+			}
+		})
+	}
+}
 
 const gemOrigin = "http://127.0.0.1:18110"
 

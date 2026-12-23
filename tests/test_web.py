@@ -22,11 +22,12 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self): await self.client.close()
 
-    async def test_brand_assets_served_by_local_workload(self):
-        for asset in ('dora-logo.svg',):
+    async def test_viewer_assets_served_by_local_workload(self):
+        for asset, types in [('dora-logo.svg', ('image/svg+xml',)),
+                             ('arm-encoders.js', ('text/javascript', 'application/javascript'))]:
             response = await self.client.get('/' + asset)
             self.assertEqual(response.status, 200)
-            self.assertEqual(response.content_type, 'image/svg+xml')
+            self.assertIn(response.content_type, types)
             self.assertEqual(await response.read(), (Path(__file__).resolve().parents[1] / 'www' / asset).read_bytes())
 
     async def test_websocket_rejects_an_unrelated_browser_origin(self):

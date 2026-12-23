@@ -66,6 +66,8 @@ h1{font-size:clamp(30px,3vw,46px);margin-bottom:7px}
 .camera-heading{display:flex;align-items:center;gap:10px;background:#161f37;height:38px;padding-left:13px}
 .camera h3{font-size:13px;letter-spacing:-.01em;font-weight:600;margin:0}
 .camera-source{text-transform:uppercase;letter-spacing:.055em;color:#a7cafd}
+#head-panel:has([data-source=scene]) .camera-source,#motor-camera .camera-source{color:#88e0c6}
+#scene-note{margin:6px 0 0}
 .camera-status{margin-left:auto;color:#c7cfde}
 .camera-heading button{border:none;display:grid;place-items:center;padding:0;min-height:36px;width:38px;color:#d2def0}
 .camera-heading button:hover:enabled,.camera-heading button[aria-pressed=true]{background:#2855ee;color:white}
@@ -373,3 +375,116 @@ body:has(.camera.expanded){overflow:hidden}
 .motor-joint>input{width:100%;margin:8px 0;touch-action:none}
 .motor-actual{flex:1;text-align:right}
 .motor-issue{color:#a32a1c}
+.motor-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#motor-camera{position:sticky;top:var(--camera-top,96px);z-index:1;align-self:start;pointer-events:auto}
+#motor-camera .camera-heading{padding-inline:10px}
+#motor-camera .camera-frame{max-height:28dvh}
+.motor-layout:has(#motor-buses[hidden]):has(#encoder-panel[hidden]) #motor-camera{display:none}
+.motor-teach{gap:8px}
+.motor-limit{max-width:100%}
+.motor-limit input{min-width:0}
+@media(min-width:780px){
+  .motor-layout:has(#motor-camera:not([hidden])):has(#motor-buses:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(265px,39%);gap:20px}
+  #motor-camera{grid-area:1/2}
+  #motor-camera .camera-frame{max-height:55dvh}
+}
+@media(max-width:779px){
+  .motor-controls :is(input,button,select,summary){scroll-margin-top:calc(var(--camera-top,96px) + 28dvh + 52px)}
+  .motor-settings{gap:9px}
+  .motors{padding:12px}
+  #motor-camera .camera-heading{height:30px;gap:6px}
+}
+
+/* Four physical joints, using the same scene stream as the camera bank. */
+#motors{scroll-margin-top:var(--camera-top,96px)}
+#motors>.packing-head{margin-bottom:12px}
+.motor-controls{min-width:0}
+#encoder-view{touch-action:none;cursor:grab}
+#encoder-view:active{cursor:grabbing}
+#encoder-panel .camera-heading{padding-right:12px}
+#encoder-panel .camera-status{overflow-wrap:anywhere}
+#encoder-panel button{font-size:12px;min-height:34px;padding:6px 10px}
+.encoder-actions,.encoder-foot{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}
+.encoder-foot{justify-content:space-between;font-size:12px;color:var(--muted)}
+.encoder-row{border-top:1px solid var(--rule);display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 14px;padding:9px 0;font-size:13px}
+.encoder-row small{margin-left:9px;font:10px var(--mono);color:var(--muted)}
+.encoder-row output{font:12px var(--mono);color:var(--blue)}
+.encoder-row.outside output{color:#a13b30;text-decoration:underline dotted;text-underline-offset:3px}
+.encoder-row>input{min-width:0;width:100%;margin:0;cursor:ew-resize}
+.encoder-tune,.encoder-tune label{display:flex;align-items:center;gap:6px}
+.encoder-tune{gap:10px;font-size:11px;color:var(--muted)}
+.encoder-tune input[type=number]{appearance:textfield;width:74px;min-width:0;border:1px solid var(--rule);background:var(--paper);padding:4px;font:12px var(--mono);color:var(--ink)}
+.encoder-tune input[type=checkbox]{accent-color:var(--blue);margin:0}
+#encoder-panel .note{margin:6px 0 0}
+@media(min-width:780px){
+  .motor-layout:has(#encoder-panel:not([hidden])):has(#motor-camera:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(265px,44%);gap:20px}
+}
+@media(max-width:1020px){
+  .encoder-row>input,.encoder-tune{grid-column:1/-1}
+  .encoder-tune{justify-content:space-between;gap:4px}
+  .encoder-row{gap:8px 4px}
+  .encoder-tune label{gap:4px}
+}
+@media(max-width:779px){
+  #motor-camera:has(+.motor-controls #encoder-panel:not([hidden])){position:static}
+}
+@media(max-width:450px){
+  .encoder-row strong{font-size:12px}
+  .encoder-row small{display:block;margin:2px 0 0}
+  .encoder-row output{font-size:11px}
+  .encoder-tune input[type=number]{width:64px;font-size:11px}
+  #encoder-panel .camera-heading{padding-inline:7px;gap:6px}
+}
+
+#encoder-link[hidden]{display:none}
+.encoder-tune input::-webkit-inner-spin-button{appearance:none}
+@media(min-width:780px){
+  /* When unlocked the camera stays beside the motor controls as they scroll. */
+  .motor-layout:has(#encoder-panel:not([hidden])):has(#motor-buses[hidden]):has(#motor-camera:not([hidden])){
+    grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px
+  }
+  .motor-layout:has(#motor-buses[hidden]) #motor-camera{position:static}
+  .motor-layout:has(#motor-buses[hidden]) #motor-camera .camera-frame{max-height:none}
+  .motor-layout:has(#encoder-panel:not([hidden])):has(#motor-buses[hidden]) :is(.motor-controls,#encoder-panel){display:contents}
+  .motor-layout:has(#motor-buses[hidden]) :is(#encoder-panel>*,.motor-controls>*){grid-column:1/-1}
+  .motor-layout:has(#motor-buses[hidden]) #encoder-panel>.camera{grid-column:1}
+  .motor-layout:has(#motor-buses[hidden]) #encoder-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}
+  .encoder-foot{margin:4px 0}
+}
+@media(min-width:780px) and (max-width:1120px){
+  .encoder-row>input,.encoder-tune{grid-column:1/-1}
+  .encoder-tune{justify-content:space-between}
+}
+
+
+/* Keep measured pose, scene and real controls in the same viewport. */
+#motors:is([data-drive="open"],[data-drive="locked"]) #encoder-panel>:not(.camera,#encoder-help){display:none}
+#motors[data-drive="open"] .motor-controls>.note{display:none}
+#motors[data-drive="open"] .motor-bus{padding:5px 0}
+#motors[data-drive="open"] .motor-joint{padding:7px 0}
+#motors[data-drive="open"] .motor-joint>.packing-head{gap:8px}
+#motors[data-drive="open"] .motor-actual{color:var(--blue);font:13px var(--mono)}
+#motors[data-drive="open"] .motor-joint small{color:var(--muted);display:block;font-size:12px}
+#motors[data-drive="open"] .motor-joint small.motor-issue{color:#a32a1c}
+#motors[data-drive="open"] .motor-joint>input{accent-color:var(--blue);cursor:ew-resize;height:27px;margin:1px 0}
+#motors[data-drive="open"] .motor-joint>input:disabled{cursor:default}
+#motors[data-drive="open"] #motor-buses button{font-size:12px;min-height:32px;padding:6px 10px}
+#motors[data-drive="open"] #motor-manual{margin-top:8px}
+@media(min-width:780px){
+  #motors[data-drive="open"] .motor-layout:has(#motor-camera:not([hidden])){
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px
+  }
+  #motors[data-drive="open"] :is(.motor-controls,#encoder-panel){display:contents}
+  #motors[data-drive="open"] :is(#encoder-panel>*,.motor-controls>*){grid-column:1/-1}
+  #motors[data-drive="open"] #encoder-panel>.camera{grid-column:1;align-self:start}
+  #motors[data-drive="open"] #motor-camera{position:static;grid-area:1/2}
+  #motors[data-drive="open"] .camera-frame{max-height:32dvh}
+  #motors[data-drive="open"] .motor-bus:last-of-type{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 24px}
+  #motors[data-drive="open"] .motor-bus:last-of-type>.packing-head{grid-column:1/-1}
+  #motors[data-drive="open"] .motor-bus:last-of-type>:last-child{display:contents}
+  #motors[data-drive="open"] .motor-bus:last-of-type .motor-actual{min-width:70px;white-space:nowrap}
+  #motors[data-drive="open"] .motor-bus:last-of-type .motor-joint .packing-head button{order:3;width:100%}
+}
+@media(max-width:779px){
+  #motors[data-drive="open"] #motor-camera{position:sticky;top:var(--camera-top,80px)}
+}

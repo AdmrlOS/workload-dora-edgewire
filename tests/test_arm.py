@@ -7,6 +7,7 @@ import pty
 import struct
 import tempfile
 import threading
+import time
 import tty
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -58,13 +59,21 @@ class ServoTests(unittest.TestCase):
 
     def test_refused_commands_send_no_write(self):
         cases = [(1, dict(MOVE, target=4096)), (1, dict(MOVE, target=True)), (1, dict(MOVE, target=2100.)),
-                 (1, dict(MOVE, speed=0)), (1, dict(MOVE, speed=211)), (1, dict(MOVE, acceleration=255)), (9, MOVE)]
+                 (1, dict(MOVE, speed=0)), (1, dict(MOVE, speed=211)), (1, dict(MOVE, acceleration=255)), (9, MOVE),
+                 (True, MOVE), (1., MOVE), ([1], MOVE)]
         for servo, data in cases:
             with self.subTest(data=data):
                 self.assertTrue(self.bus.command('move', servo, data, yes))
         self.assertEqual(self.bus.command('move', 1, MOVE, lambda: False), 'Command expired.')
         # The current position as a target must not switch torque on.
         self.assertIsNone(self.bus.command('move', 1, dict(MOVE, target=1964), yes))
+        self.assertEqual(self.wire.writes, [])
+
+    def test_follow_rechecks_torque_and_lead_at_the_servo(self):
+        for torque, target, reason in [(True, 1980, 'torque'), (False, 2000, 'step')]:
+            request = dict(MOVE, target=target, follow=dict(torque=torque, step=34))
+            with self.assertRaisesRegex(ArmError, reason):
+                self.bus.command('move', 1, request, yes)
         self.assertEqual(self.wire.writes, [])
 
     def test_a_lost_acknowledgement_ends_the_session_without_a_retry(self):
@@ -227,6 +236,104 @@ class SerialTests(unittest.TestCase):
             self.assertEqual(serial_port.find('can', Path(tmp, 'class')), ['/dev/ttyACM1'])
 
 
+class BusSnapshotTests(unittest.TestCase):
+    def test_stale_worker_and_recovery(self):
+        for name in ('sts', 'can'):
+            with self.subTest(bus=name), patch.object(arm.time, 'monotonic', return_value=10):
+                bus = arm.Bus(name, False)
+                self.assertFalse(bus.snapshot().get('stale'))
+                bus.state.update(connected=True, units=[dict(id=1)])
+                self.assertTrue(bus.snapshot()['stale'])
+                for stamp in (10-arm.FEEDBACK_SECONDS, 11, math.nan):
+                    bus.updated = stamp
+                    self.assertTrue(bus.snapshot()['stale'])
+                    self.assertNotIn('stale', bus.state)
+                    with self.assertRaisesRegex(ValueError, 'expired'):
+                        bus.require_fresh()
+                bus.updated = 10
+                self.assertFalse(bus.snapshot().get('stale'))
+                bus.require_fresh()
+
+
+class FollowTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        servos = ServoBus(DemoServos())
+        servos.scan()
+        self.bus = arm.Bus('sts', True)
+        self.bus.updated = time.monotonic()
+        self.bus.state = dict(servos.snapshot(), connected=True, present=True)
+        self.bus.command = AsyncMock()
+        self.units = self.bus.state['units']
+        self.pose = [0.]*8
+
+    def follow(self, travel=5):
+        return arm.Follower({'sts': self.bus}, lambda: dict(positions=self.pose), yes, travel, [])
+
+    def test_twist_uses_upper_arm_on_hardware_and_forearm_in_demo(self):
+        for unit in self.units:
+            unit['limits'] = dict(ready=True, negative=1000, positive=3000)
+        for demo, joint, unused in ((False, 2, 4), (True, 4, 2)):
+            with self.subTest(demo=demo):
+                self.bus.demo = demo
+                self.pose[:] = [0.]*8
+                following = self.follow()
+                at = self.units[2]['position']
+                self.pose[unused] = .2
+                self.assertEqual(following.goals()['sts:3'], at)
+                self.pose[joint] = .2
+                self.assertGreater(following.goals()['sts:3'], at)
+                self.bus.command.assert_not_awaited()
+
+    def test_only_settled_motors_can_start_and_the_origin_is_measured(self):
+        first = self.units[0]
+        first['target'] = first['position']+6
+        with self.assertRaisesRegex(ValueError, 'settle'):
+            self.follow()
+        first.update(target=first['position']+5, moving=True)
+        with self.assertRaisesRegex(ValueError, 'settle'):
+            self.follow()
+        first['moving'] = False
+        following = self.follow()
+        self.assertEqual(following.motors['sts:1']['start'], first['position'])
+
+    def test_jump_cannot_leave_a_long_goal_or_exceed_selected_travel(self):
+        following = self.follow()
+        at = self.units[0]['position']
+        self.pose[1] = .5
+        goal = following.goals()['sts:1']
+        self.assertEqual(goal-at, 34)
+        following.motors['sts:1']['sent'] = goal
+        self.assertEqual(following.goals()['sts:1'], goal, 'A stalled servo cannot accumulate travel')
+        self.units[0]['position'] = goal
+        self.assertEqual(following.goals()['sts:1']-at, 56, 'Round 5° inward')
+
+    async def test_preflight_includes_later_motors_and_bad_simulator_data(self):
+        for reason in ('torque', 'feedback expired', 'finite', 'fault'):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.units[2]['torque'] = True
+                following = self.follow()
+                self.pose[1] = .5
+                if reason == 'torque':
+                    self.units[2]['torque'] = False
+                elif reason == 'feedback expired':
+                    self.bus.updated -= 1
+                elif reason == 'finite':
+                    self.pose[3] = float('nan')
+                else:
+                    self.units[2]['issue'] = 'fault'
+                self.assertIn(reason, await following.run())
+                self.bus.command.assert_not_awaited()
+
+    async def test_halt_mid_tick_does_not_send_to_the_remaining_motors(self):
+        following = self.follow(90)
+        self.pose[1] = self.pose[3] = self.pose[4] = .5
+        self.bus.command.side_effect = lambda *a, **kw: setattr(following, 'stopping', True)
+        self.assertIn('stopped', await following.run())
+        self.bus.command.assert_awaited_once()
+        self.assertEqual(self.bus.command.await_args.args[0]['target'], self.units[0]['position']+34)
+
+
 class AccessTests(unittest.IsolatedAsyncioTestCase):
     CLIENT = 'a'*32
     viewer = 'v'
@@ -265,6 +372,24 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             await self.ask(control, 'unlock', client='b'*32)
         control.until = 0
         await self.ask(control, 'unlock', client='b'*32)
+
+    async def test_hardware_rejects_old_missing_and_unissued_feedback_samples(self):
+        control = self.make(GEM_ARM_DEMO='1')
+        control.demo = False  # No adapter is connected.
+        with patch.object(arm.time, 'monotonic_ns', return_value=10_000_000_000):
+            control.publish()
+            stamp = control.state['arm']['feedback_ms']
+            with self.assertRaisesRegex(ValueError, 'Connect the bus'):
+                await self.ask(control, 'move', 'sts', feedback_ms=stamp)
+            for invalid in (None, True, stamp-1, stamp+1):
+                with self.assertRaisesRegex(ValueError, 'expired'):
+                    await self.ask(control, 'move', 'sts', feedback_ms=invalid)
+        with patch.object(arm.time, 'monotonic_ns', return_value=10_500_000_000):
+            for action in ('move', 'hold', 'follow'):
+                with self.assertRaisesRegex(ValueError, 'expired'):
+                    await self.ask(control, action, 'sts', feedback_ms=stamp)
+            with self.assertRaisesRegex(ValueError, 'Connect the bus'):
+                await self.ask(control, 'release', 'sts')
 
     async def test_motor_process_connects_moves_and_disconnects(self):
         control = self.make(GEM_ARM_DEMO='1')
@@ -305,8 +430,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.2)
         self.assertFalse(any(u['torque'] for u in control.buses['sts'].state['units']))
         ten = math.radians(10)
-        self.pose = [0, ten, 0, ten, 9, 0, 0, 0]
-        await asyncio.sleep(.4)
+        self.pose = [0, ten, 0, ten, 1, 0, 0, 0]
+        await asyncio.sleep(.8)
         self.assertEqual(self.moved(control), [10, -10, 15])
         with self.assertRaisesRegex(ValueError, 'Stop following'):
             await self.ask(control, 'move', 'sts', id=1, **MOVE)
@@ -327,7 +452,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
                 self.viewer = 'v'
                 control = await self.following()
                 breaks(control)
-                self.pose = [1.]*8
+                self.pose = [.5]*7+[0.]
                 async with asyncio.timeout(3):
                     await control.following
                 self.assertIn(reason, control.note)
@@ -337,10 +462,10 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_release_ends_following_first(self):
         control = await self.following()
-        self.pose = [.1]*8
+        self.pose = [.1]*7+[0.]
         await asyncio.sleep(.3)
         await self.ask(control, 'release', 'sts', id=1)
-        self.pose = [.2]*8
+        self.pose = [.2]*7+[0.]
         await asyncio.sleep(.3)
         self.assertIsNone(control.follower)
         self.assertFalse(control.buses['sts'].state['units'][0]['torque'])

@@ -29,10 +29,17 @@ class DatagramTransport {
  close(){this.readyState=3;this.onclose();}
 }
 const context=vm.createContext({console,Map,Math,Number,JSON,WebSocket,performance:{now:()=>now},
- DatagramTransport,CameraFeed:class{virtual=true;setOnline(){}},
+ DatagramTransport,CameraFeed:class{
+  constructor({id}){this.autoScene=id==='head';}
+  virtual=true;setOnline(){}
+  attachPreview(){}
+  showScene(){this.virtual=false;this.scene=true;this.paused=false;}
+  pauseScene(){this.paused=true;}
+ },
  location:{host:'127.0.0.1:18080',protocol:'http:'},devicePixelRatio:1,
  localStorage:{getItem:key=>preferences.get(key),setItem:(key,value)=>preferences.set(key,value)},
- document:{getElementById:element,createElement:()=>new Element(),addEventListener(){}},
+ document:{getElementById:element,createElement:()=>new Element(),addEventListener(){},querySelector:element},
+ ResizeObserver:class{observe(){}},
  window:{addEventListener:(name,fn)=>(windowEvents[name]??=[]).push(fn)},ArmView:class {setState(q){draws.push(q.slice());}cancelInteraction(){this.cancelled=(this.cancelled||0)+1;}},
  requestAnimationFrame:f=>raf.push(f),setTimeout:(fn,ms)=>{timeouts.set(++timerID,{fn,ms});return timerID;},
  clearTimeout:id=>timeouts.delete(id),setInterval:(fn,ms)=>timers.push({fn,ms}),
@@ -319,7 +326,25 @@ assert(element('demo-progress').hidden,'Clear old success when starting a new tr
 run('receiveFeedback({...latestFeedback,session_id:session,ball:{p:[.15,.025,.024],reset:'+homeReset.sequence+',randomized:false,held:false,placed:false}},performance.now());health();');
 assert(!element('scene-random').disabled,'Randomization is ready for the next trial');
 
+run('current.gem={arm:{following:["sts:1"],demo:true}};health()');
+element('demo-toggle').onclick();
+assert(run('!!demo'),'Simulated motor tests can run the demo');
+run('current.gem.arm.demo=false;health()');
+assert(run('!demo')&&element('demo-toggle').disabled,'Physical following stops the scripted demo');
+element('demo-toggle').onclick();
+assert(run('!demo'),'A disabled demo cannot be restarted programmatically');
+
+assert(run('!!benchView&&feeds.head.virtual&&feeds.wrist.virtual'),'Legacy devices keep the virtual pair');
+const withCamera=snapshot('browser-reconnected',5,706,true);
+withCamera.state.gem={scene_camera:true,arm:{demo:false}};
+restored.emit(withCamera);
+assert.equal(element('head-title').textContent,'Scene camera');
+assert(!element('motor-camera').hidden);
+assert(run('!benchView&&!feeds.head.virtual&&feeds.wrist.virtual'),'A scene feed replaces only the bench renderer');
+while(raf.length)raf.shift()();
+assert(run('!feeds.head.paused'));
 restored.close();
+assert(run('feeds.head.paused'),'Viewer disconnect cancels scene streaming');
 assert(run('retryTimer!==null'));
 run('stopConnection()');
 assert(run('retryTimer===null&&!retryEnabled'),'Explicit disconnect cancels automatic retries');

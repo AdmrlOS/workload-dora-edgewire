@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GEM arm · Dora × Admiral EdgeWire</title><link rel="icon" href="/dora-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script src="/cameras.js" defer></script><script src="/arm-gl.js" defer></script><script src="/datagram-transport.js" defer></script><script src="/auth-ui.js" defer></script><script src="/recording.js" defer></script><script src="/app.js" defer></script><script src="/gem-policy.js" defer></script><script src="/arm-motors.js" defer></script><script src="/fulfilment.js" defer></script><script src="/gem-handoff.js" defer></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GEM arm · Dora × Admiral EdgeWire</title><link rel="icon" href="/dora-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script src="/cameras.js" defer></script><script src="/arm-gl.js" defer></script><script src="/datagram-transport.js" defer></script><script src="/auth-ui.js" defer></script><script src="/recording.js" defer></script><script src="/app.js" defer></script><script src="/gem-policy.js" defer></script><script src="/arm-motors.js" defer></script><script src="/arm-encoders.js" defer></script><script src="/fulfilment.js" defer></script><script src="/gem-handoff.js" defer></script></head>
 <body><header><div class="demo-brands">
 <a class="runtime-brand" href="/" aria-label="Dora arm controls"><span class="brand-role">Robot runtime</span><img src="/dora-logo.svg" alt="dora-rs" width="354" height="75"></a>
 <div class="transport-brand"><span class="brand-role">Remote connection</span><div class="transport-name"><img src="/admiral-logo-ink.svg" alt="Admiral"><span>EdgeWire</span></div></div>
 </div><div id="connected-device" class="connected-device" hidden><a id="connected-device-name" target="_blank" rel="noopener noreferrer"></a><small id="connected-device-path">Awaiting EdgeWire authentication</small></div><span id="connection" class="badge">Connecting</span><details id="gateway-login" class="connection-menu" hidden><summary><span id="connection-summary">Connect</span><span aria-hidden="true">⌄</span></summary><form id="gateway-form" class="connection-body"><label id="gateway-label" for="access-token">Connect to your Admiral device</label><p id="gateway-description">Enter a short-lived EdgeWire token for this device's arm-realtime service.</p><div id="token-login" class="login-row"><input id="access-token" type="password" autocomplete="off" placeholder="admrl_ew_…" aria-label="EdgeWire access token"><button id="gateway-connect" class="primary" type="submit">Connect over QUIC →</button></div><div id="admiral-login" hidden><div class="login-row"><button id="admiral-signin" type="button" class="primary">Sign in with Admiral ↗</button><button id="admiral-connect" type="button" class="primary" hidden>Connect to robot →</button><button id="admiral-signout" type="button" hidden>Sign out</button></div><p id="auth-status" role="status"></p><div id="auth-approval" hidden><a id="admiral-approve" target="_blank" rel="noopener noreferrer">Continue sign-in in Admiral ↗</a><span>Check code <b id="auth-code"></b></span><button id="admiral-cancel" type="button">Cancel sign-in</button></div><small class="auth-memory">Sign-in stays in this app until you quit or sign out. Account and EdgeWire tokens stay in the app.</small></div><div id="device-details" class="device-details" hidden><span>Admiral device</span><code id="connected-device-id"></code><small id="connected-device-service"></small><small id="connected-device-verification"></small></div><p id="gateway-status" role="status"></p></form></details></header><main>
-<div class="intro"><div><h1 id="model-name">GEM arm simulator</h1><p class="subtitle"><span id="model-info">7 joints · PincOpen gripper</span> · Two-camera pick &amp; place</p></div><div class="demo-actions"><button id="scene-switch" hidden disabled>Ball demo</button><button id="shuffle-blocks" hidden disabled>Shuffle blocks</button><button id="claim-control" hidden>Take control</button><button id="gem-run" class="primary" disabled>Run ACT pickup →</button><button type="button" id="scene-random" class="quiet" hidden disabled>Random ball</button><a class="text-link" id="gem-link" href="#gh-setup">Physical GEM</a><button type="button" id="disconnect-viewer" hidden title="Close the viewer connection. Running tasks continue on the device.">Disconnect viewer</button><p id="demo-progress" role="status" hidden></p></div></div>
+<div class="intro"><div><h1 id="model-name">GEM arm simulator</h1><p class="subtitle"><span id="model-info">7 joints · PincOpen gripper</span> · Two-camera pick &amp; place</p></div><div class="demo-actions"><button id="scene-switch" hidden disabled>Ball demo</button><button id="shuffle-blocks" hidden disabled>Shuffle blocks</button><button id="claim-control" hidden>Take control</button><button id="gem-run" class="primary" disabled>Run ACT pickup →</button><button type="button" id="scene-random" class="quiet" hidden disabled>Random ball</button><a class="text-link" id="encoder-link" href="#motors" hidden>Live arm</a><a class="text-link" id="gem-link" href="#gh-setup">Physical GEM</a><button type="button" id="disconnect-viewer" hidden title="Close the viewer connection. Running tasks continue on the device.">Disconnect viewer</button><p id="demo-progress" role="status" hidden></p></div></div>
 <section id="packing" aria-label="GEM task planner" hidden>
   <form id="packing-form">
     <div class="packing-head">
@@ -76,7 +76,7 @@
           <tr><th scope="row" id="perf-whisper-name">Whisper</th><td>Speech to text</td><td id="perf-whisper-on">—</td><td id="perf-whisper-calls">—</td><td id="perf-whisper-ms">—</td><td id="perf-whisper-p50">—</td><td id="perf-whisper-rate">—</td><td id="perf-whisper-mib">—</td></tr>
           <tr><th scope="row" id="perf-qwen-name">Qwen3</th><td>Plans and replies</td><td id="perf-qwen-on">—</td><td id="perf-qwen-calls">—</td><td id="perf-qwen-ms">—</td><td id="perf-qwen-p50">—</td><td id="perf-qwen-rate">—</td><td id="perf-qwen-mib">—</td></tr>
           <tr><th scope="row" id="perf-piper-name">Piper</th><td>Text to speech</td><td id="perf-piper-on">—</td><td id="perf-piper-calls">—</td><td id="perf-piper-ms">—</td><td id="perf-piper-p50">—</td><td id="perf-piper-rate">—</td><td id="perf-piper-mib">—</td></tr>
-          <tr><th scope="row" id="perf-vision-name">Block detector</th><td>Finds blocks in both cameras</td><td id="perf-vision-on">—</td><td id="perf-vision-calls">—</td><td id="perf-vision-ms">—</td><td id="perf-vision-p50">—</td><td id="perf-vision-rate">—</td><td id="perf-vision-mib">—</td></tr>
+          <tr><th scope="row" id="perf-vision-name">Block detector</th><td>Finds blocks in two virtual views</td><td id="perf-vision-on">—</td><td id="perf-vision-calls">—</td><td id="perf-vision-ms">—</td><td id="perf-vision-p50">—</td><td id="perf-vision-rate">—</td><td id="perf-vision-mib">—</td></tr>
           <tr><th scope="row" id="perf-act-name">ACT</th><td>Ball pickup</td><td id="perf-act-on">—</td><td id="perf-act-calls">—</td><td id="perf-act-ms">—</td><td id="perf-act-p50">—</td><td id="perf-act-rate">—</td><td id="perf-act-mib">—</td></tr>
           <tr><th scope="row" id="perf-xvla-name">X-VLA</th><td>Stacking preview</td><td id="perf-xvla-on">—</td><td id="perf-xvla-calls">—</td><td id="perf-xvla-ms">—</td><td id="perf-xvla-p50">—</td><td id="perf-xvla-rate">—</td><td id="perf-xvla-mib">—</td></tr>
         </tbody>
@@ -139,10 +139,10 @@
           <canvas id="gripper-view" tabindex="0" aria-label="Camera on the moving hand. Drag to steer across the tray."></canvas>
         </div>
       </section>
-      <section class="camera" id="head-panel" aria-label="Bench camera">
+      <section class="camera" id="head-panel" aria-labelledby="head-title">
         <div class="camera-heading">
-          <h3>Bench camera</h3><span class="camera-source" id="head-source">Virtual</span>
-          <span class="camera-status" id="head-status">Waiting</span>
+          <h3 id="head-title">Bench camera</h3><span class="camera-source" id="head-source">Virtual</span>
+          <span class="camera-status" id="head-status" role="status">Waiting</span>
           <button id="head-expand" type="button" aria-label="Enlarge Bench camera" aria-pressed="false" title="Enlarge camera">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg>
           </button>
@@ -152,6 +152,7 @@
         </div>
       </section>
     </div>
+    <p id="scene-note" class="note" hidden>The scene camera is for observation. Packing uses simulated views.</p>
   </div>
 </div>
 <div class="order-trace" id="order-trace" hidden><span class="eyebrow">Activity</span><span id="order-history"></span></div>
@@ -191,11 +192,39 @@
 </section>
 <section id="motors" class="motors" aria-labelledby="motors-heading" hidden>
   <div class="packing-head"><h2 id="motors-heading">Physical arm</h2><span id="motors-mode" class="badge"></span></div>
-  <p class="note">Control the arm's motors by hand, or let them follow the simulated arm above. No camera is needed: the simulator draws its own. Support the arm and keep the power cutoff in reach. Closing this page or disconnecting does not stop a move or release torque.</p>
-  <form id="motors-unlock" hidden>
-    <input type="password" id="motors-token" aria-label="Motor access token" placeholder="Motor access token" autocomplete="off" required>
-    <button class="primary">Unlock</button>
-  </form>
+  <div class="motor-layout">
+  <aside class="camera" id="motor-camera" aria-label="Physical scene at the motor controls" hidden>
+    <div class="camera-heading"><h3>Scene camera</h3><span class="camera-source">Physical</span>
+      <span class="camera-status" id="motor-camera-status">Waiting</span></div>
+    <div class="camera-frame"><canvas id="motor-preview" aria-label="Physical scene camera" hidden></canvas></div>
+  </aside>
+  <div class="motor-controls">
+  <div id="encoder-panel" hidden>
+    <div class="camera">
+      <div class="camera-heading"><h3>Arm pose</h3><span class="camera-source" id="encoder-mode">Encoders</span>
+        <span class="camera-status" id="encoder-status"></span></div>
+      <div class="camera-frame"><canvas id="encoder-view" aria-label="Four-joint arm from encoder readings"></canvas></div>
+    </div>
+    <div class="encoder-actions">
+      <button id="encoder-capture" class="primary" disabled>Capture ranges</button>
+      <button id="encoder-live" disabled>Back to live</button>
+      <button id="encoder-rest">Preview rest</button>
+      <button id="encoder-zero" disabled>Set rest here</button>
+      <button id="encoder-export" disabled>Save CSV</button>
+    </div>
+    <div id="encoder-rows"></div>
+    <p class="note" id="encoder-help" hidden></p>
+    <div class="encoder-foot"><span id="encoder-summary" role="status"></span><button id="encoder-reset">Reset map</button></div>
+    <p class="note">Move the arm by hand to record. Drag a joint or slider to preview encoder values. Ranges and direction are saved in this browser for the preview only.</p>
+  </div>
+  <p class="note">Support the arm and keep the cutoff in reach. Closing this page leaves torque unchanged.</p>
+  <p id="motors-access" class="note" hidden></p>
+  <div id="motors-prompt" hidden>
+    <form id="motors-unlock">
+      <input type="password" id="motors-token" aria-label="Motor access token" placeholder="Motor access token" autocomplete="off" required>
+      <button class="primary" type="submit" id="motors-submit">Unlock</button>
+    </form>
+  </div>
   <div id="motor-follow" class="motor-settings" hidden>
     <button id="follow-start" type="button">Follow the simulator</button>
     <label class="motor-limit">Travel <select id="follow-travel"><option value="5">±5°</option><option value="15">±15°</option><option value="30">±30°</option><option value="90">±90°</option></select></label>
@@ -204,6 +233,8 @@
   </div>
   <div id="motor-buses" hidden></div>
   <p id="motors-notice" class="note" role="alert" hidden></p>
+  </div>
+  </div>
 </section>
 <section id="recording-panel" class="recording-panel" aria-labelledby="recording-heading">
 <div class="recording-copy"><h2 id="recording-heading">Motion recording</h2><p id="recording-status" role="status">Waiting for the Dora arm</p><p id="recording-detail"></p></div>

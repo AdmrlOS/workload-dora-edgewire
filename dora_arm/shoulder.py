@@ -52,8 +52,15 @@ class CANable:
 
     def send(self, frame):
         can_id, data = frame
+        self._write(f't{can_id:03X}{len(data)}{data.hex().upper()}\r'.encode())
+
+    def request_j1_count(self):
+        """Node 1, Get_Encoder_Count, classic remote frame, no data payload."""
+        self._write(b'r02A8\r')
+
+    def _write(self, line):
         try:
-            self.port.write(f't{can_id:03X}{len(data)}{data.hex().upper()}\r'.encode())
+            self.port.write(line)
         except ArmError:
             # Never append a close command to a partly written frame.
             self.port.close()
@@ -182,6 +189,7 @@ class Shoulder:
         self.requested = 0
         self.draining = False
         self.nodes, self.node, self.feedback, self.fresh = [], None, None, False
+        self._stop_counts()
         self._monitor()
 
     def close(self):
@@ -195,10 +203,55 @@ class Shoulder:
                       and self.feedback.state == CLOSED_LOOP and not self.feedback.fault)
 
     @property
+    def estimate_unavailable(self):
+        # A cold GDS68 can send an all-zero pair indefinitely despite a
+        # changing shadow count. Even a genuine zero at rest is ambiguous.
+        f = self.feedback
+        return bool(self.fresh and f.state == IDLE and f.turns == 0 and f.speed == 0)
+
+    def _stop_counts(self):
+        self.reading_counts = False
+        self.count_sent = self.count_at = self.count_pair = self.count_gap = None
+        self.next_count = 0
+
+    def _can_read_counts(self):
+        return (self.phase == 'monitor' and self.nodes == [1] and self.node == 1
+                and self.estimate_unavailable and not self.feedback.fault
+                and self.feedback.counts_life and hasattr(self.link, 'request_j1_count'))
+
+    def _poll_counts(self, now):
+        # Opt in only. Never feed a powered drive's watchdog with periodic
+        # reads. A dropped reply in an established stream invalidates the
+        # displayed pair. Allow one new read only after a new idle heartbeat
+        # AND a new zero estimate. Never retry a first or consecutive miss.
+        if not self.reading_counts:
+            return
+        if not self._can_read_counts():
+            self._stop_counts()
+            return
+        if self.count_sent is not None and now-self.count_sent >= .15:
+            if self.count_at is None:
+                self._stop_counts()
+                return
+            self.count_gap = now
+            self.count_at = self.count_pair = self.count_sent = None
+        if self.count_gap is not None:
+            if now-self.count_gap >= .6:
+                self._stop_counts()
+                return
+            if min(self.feedback.heartbeat_at, self.feedback.encoder_at) <= self.count_gap:
+                return
+            self.count_gap = None
+        if self.count_sent is None and now >= self.next_count:
+            self.link.request_j1_count()
+            self.count_sent = now
+            self.next_count = now+.1
+
+    @property
     def can_hold(self):
         f = self.feedback
         return bool(self.phase == 'monitor' and self.fresh and f.state == IDLE and not f.fault
-                    and abs(f.speed) < 1 and abs(f.turns) < MAX_TURNS-10)
+                    and f.turns != 0 and abs(f.speed) < 1 and abs(f.turns) < MAX_TURNS-10)
 
     @property
     def can_idle(self):
@@ -236,6 +289,13 @@ class Shoulder:
         while count < 256 and (frame := self.link.receive()) is not None:
             count += 1
             node, code = frame[0] >> 5, frame[0] & 31
+            if frame[0] == 0x02A and self.count_sent is not None and not discard:
+                if len(frame[1]) == 8 and 0 <= now-self.count_sent < .15:
+                    shadow, single = struct.unpack('<ii', frame[1])
+                    if single >= 0:
+                        self.count_pair = shadow, single
+                        self.count_at, self.count_sent = now, None
+                continue
             if discard or node > 62 or code not in (0x01, 0x09, 0x17):
                 continue
             f = self.seen.get(node) or Feedback(node)
@@ -245,6 +305,9 @@ class Shoulder:
                 continue
             if code == 0x01:
                 self.rejected.pop(node, None)
+            if self.reading_counts and (node != 1 or not f.fresh(now) or f.fault or
+                                        f.state != IDLE or f.turns != 0 or f.speed != 0):
+                self._stop_counts()
             if f.heartbeat_at is not None or f.encoder_at is not None:
                 self.seen[node] = f
             # A second heartbeat in one batch must not hide a fault in the first.
@@ -259,6 +322,7 @@ class Shoulder:
                 self._monitor('Telemetry interrupted. Verify torque at the joint.')
             self.started = now
         self._update(now)
+        self._poll_counts(now)
         return not discard and not self.draining
 
     def _send(self, frames, allowed):
@@ -278,7 +342,12 @@ class Shoulder:
             return 'Telemetry interrupted. Wait for feedback.'
         if not allowed():
             return 'Command expired.'
-        if action == 'select':
+        if action == 'read_counts':
+            if self.reading_counts or not self._can_read_counts():
+                return 'J1 count reads require one idle node with fresh zero estimates.'
+            self.reading_counts = True
+            self._poll_counts(self.clock())
+        elif action == 'select':
             if self.phase != 'monitor' or node not in self.nodes:
                 return 'Select a detected node while monitoring.'
             self.choice = node
@@ -295,6 +364,14 @@ class Shoulder:
             speed, ramp = data.get('speed'), data.get('acceleration')
             if type(speed) is not int or type(ramp) is not int or not 1 <= speed <= 720 or not 10 <= ramp <= 6000:
                 return 'Provide a valid speed and acceleration.'
+            if bounds := data.get('bounds'):
+                if not self.fresh or not bounds[0] <= self.feedback.turns <= bounds[1]:
+                    return 'Shoulder outside marked travel.'
+                if action == 'move':
+                    if self.origin is None or not bounds[0] <= self.origin+data['target']/450 <= bounds[1]:
+                        return 'Target outside marked travel.'
+                    if data.get('follow') and abs(data['target']-(self.feedback.turns-self.origin)*450) > data['follow']['step']+0.5:
+                        return 'Shoulder moved outside the follow step.'
             return (self._hold if action == 'hold' else self._move)(node, data.get('target'), speed, ramp, allowed)
         else:
             return 'Unknown CAN action.'
@@ -358,8 +435,10 @@ class Shoulder:
         if self.phase != 'monitor':
             return dict(enabling='Waiting for closed loop…', releasing='Waiting for idle…',
                         control='Closed loop')[self.phase]
-        if self.can_hold and f.turns == 0:
-            return 'Idle · Reading zero. Verify encoder response and calibration before Hold here.'
+        if self.estimate_unavailable:
+            if self.reading_counts:
+                return 'Idle · Direct counts only. Zero CAN estimate. Motion locked.'
+            return 'Idle · Zero CAN estimate. Check encoder counts. Motion locked.'
         if self.can_hold:
             return 'Idle · Hold here engages torque. This pose becomes 0°.'
         if self.can_idle:
@@ -368,7 +447,7 @@ class Shoulder:
 
     def snapshot(self):
         state = dict(message=self.message, nodes=self.nodes, node=self.node, can_hold=self.can_hold,
-                     can_idle=self.can_idle, active=self.active, units=[])
+                     can_idle=self.can_idle, active=self.active, reading_counts=self.reading_counts, units=[])
         f = self.feedback
         if f:
             degrees = (f.turns-self.origin)*45 if f.turns is not None and self.origin is not None else 0
@@ -378,4 +457,10 @@ class Shoulder:
                 moving=abs(f.speed or 0) >= 1, voltage=f.voltage and round(f.voltage, 1), temperature=None,
                 issue=f.fault if self.fresh else self.message, turns=f.turns and round(f.turns, 4),
                 target=self.sent if self.active else None))
+            unit = state['units'][0]
+            unit['estimate_unavailable'] = self.estimate_unavailable
+            # Counts are observations only. Never substitute them for the
+            # controller's rotor reference, a hold target or a taught limit.
+            if self.count_at is not None and 0 <= self.clock()-self.count_at < .2 and self._can_read_counts():
+                unit['shadow_count'], unit['count_in_cpr'] = self.count_pair
         return state

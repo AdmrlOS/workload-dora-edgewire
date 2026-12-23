@@ -1,6 +1,6 @@
 # GEM arm demo with Dora and EdgeWire
 
-Give a simulated [GEM follower](https://joeclinton.me/gem/) a tray layout in plain English. Press Enter and watch the arm use two virtual cameras and a [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) to move and verify each cube. **All motion stays in the simulator.** The ARM64 image includes a local Qwen3 4B assistant, Whisper speech recognition and a Piper voice. Packing works offline without a cloud key.
+Give a simulated [GEM follower](https://joeclinton.me/gem/) a tray layout in plain English. Press Enter and watch the arm use two virtual cameras and a [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) to move and verify each cube. **Orders, stunts and replay stay in simulation.** The Orin dashboard also shows a live scene camera and has separate [physical motor controls](#control-the-physical-motors). The ARM64 image includes a local Qwen3 4B assistant, Whisper speech recognition and a Piper voice. Packing works offline without a cloud key.
 
 ## Run an order
 
@@ -101,6 +101,13 @@ make simulate
 
 ## Two camera views
 
+On the staging Orin, **Scene camera · Physical** replaces the virtual bench when Dora detects one EMEET SmartCam C950. The same feed appears next to the physical controls. The wrist stays virtual. The real image is for the operator. Packing, block detection, simulated grasp verification and the 3D model still use simulator state. The scene camera does not estimate joint angles or prevent collisions.
+
+The workload reads the camera's MJPEG output at 1280 × 720 via V4L2, opens it on demand and shares one capture across viewers. The signed-in gateway carries `/camera/scene.mjpg` over a separate reliable connection to the existing `arm` service. No new port or dependency is needed. After camera loss, the viewer hides expired frames and retries. The camera is independent of recordings and replay. Use **Restore virtual** or `?scene=virtual` for simulated ACT and X-VLA tests. Choose **Auto camera** to return to the device feed.
+
+Automatic discovery uses the unique C950 `/dev/v4l/by-id/*-video-index0` link. To choose explicitly, set `GEM_SCENE_CAMERA` to a stable V4L2 capture path. Use `off` to disable capture. Check the workload's device mappings and video group if no frames appear. The current implementation expects a 64-bit Linux host with single-plane MJPEG capture. With no camera the workstation continues to show both virtual views.
+
+
 | View | Virtual image | Mount |
 | --- | --- | --- |
 | PincOpen wrist | 1280 × 720 | Moves with joint 7 and looks down between the fingers |
@@ -108,14 +115,14 @@ make simulate
 
 Use the expand button on either view for a closer look. Escape restores the layout. For manual control, drag in the 3D workspace or virtual wrist view. Use W/A/S/D to move, Q/E to lower or raise, and F/R to grip or release. The bench view is observation only. The browser draws both views from feedback and hides them when it expires. The packing task renders its own camera pair on the Dora host, so it can keep scanning after the viewer disconnects.
 
-### Connecting video later
+### Optional external streams
 
-Each panel can instead show an MJPEG stream. A camera service on the device must capture the physical camera and serve a multipart MJPEG response. Forward it separately with EdgeWire. With two local forwards running on ports 18082 and 18083, open the [dual-feed example](http://127.0.0.1:18088/?wrist=http://127.0.0.1:18082/stream.mjpg&head=http://127.0.0.1:18083/stream.mjpg). For the Go client, use the same query on the local dashboard URL it prints.
+Each panel can instead show an MJPEG stream. Explicit `head` and `wrist` parameters take priority for their respective panels. Forward other camera services separately with EdgeWire. With two local forwards running on ports 18082 and 18083, open the [dual-feed example](http://127.0.0.1:18088/?wrist=http://127.0.0.1:18082/stream.mjpg&head=http://127.0.0.1:18083/stream.mjpg). For the Go client, use the same query on the local dashboard URL it prints.
 
-- Set only `wrist` or `head` to keep the other view virtual. Omit both to restore simulation.
+- Use `?scene=virtual` with a wrist URL to leave the bench virtual.
 - Use loopback HTTP or same-origin paths ending in `.mjpg` or `.mjpeg`. Keep credentials out of URLs.
 - MJPEG labels show the decoded size. External streams run independently of replay. A failed connection stays unavailable. An open connection with frozen frames may still show the last image.
-- Selecting a video source leaves motor control in simulation. This image has no camera capture service.
+- Only the built-in live scene feed enables the physical motion controls. External streams are for observation.
 
 ### Model and hardware boundary
 
@@ -129,54 +136,96 @@ The seven angles in radians are shoulder pitch, shoulder roll, upper arm twist, 
 
 The camera entries in `GEOMETRY` contain estimated optical centres in metres, forward and up vectors, resolution and a nominal 102° horizontal field of view. Adjust them to match the built mounts. The bench camera is offset to keep the shoulder clear of the pickup area. The wrist offset is relative to joint 7.
 
-[Manual motor control](#control-the-physical-motors) covers four motors and is separate from the simulator. The next hardware step is a calibrated driver for the whole arm in place of the simulator node. It needs encoder feedback, motor directions and offsets, a measured gripper conversion, independent travel and speed limits, and stop handling. Verify those on the assembled arm before enabling actuation. Keep simulated trajectories and recordings separate from physical commands. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
+[Manual motor control](#control-the-physical-motors) covers four motors and is separate from the simulator. The next hardware step is a calibrated driver for the whole arm in place of the simulator node. It still needs verified absolute joint references, a measured gripper conversion and collision checks. Verify those on the assembled arm before enabling actuation. Keep simulated trajectories and recordings separate from physical commands. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
 
 ## Control the physical motors
 
-The dashboard's **Physical arm** panel moves four motors by hand, or lets them [follow the simulator](#follow-the-simulator). No camera is needed. The simulated GEM and these motors share no calibration.
+The **Physical arm** panel supports four motors by hand, or lets them [follow manual simulator input](#follow-the-simulator). Physical moves require a fresh scene feed, authorized access and measured travel. The simulator is not a measured pose of this arm.
 
 | Bus | USB adapter | Motors |
 | --- | --- | --- |
 | CAN, 500 kbit/s | CANable 2 with SLCAN firmware `b158aa7` | SteadyWin GIM6010-8 (GDS68-DE), shoulder pitch |
 | Feetech STS, 1,000,000 baud | Waveshare Bus Servo Adapter (A) | STS3095 ID 1 shoulder, STS3095 ID 2 forearm, STS3250 ID 3 forearm rotation |
 
-It is off by default. To enable it on a device:
+Motor control is off by default. On the staging Orin, **Live arm → Open motor controls** uses the active Admiral session. Opening the panel warms the reliable connection and sends no motor command. For this Orin, use the live sliders below. The separate manual teaching mode uses two marks per servo. The model sliders remain previews.
+
+**Admiral deployments.** Set `GEM_ARM_ADMIRAL=1` only on a private, single-service bridge with unpublished ports and Admiral forwarding to workload loopback. This enables serial access and delegates motor access to operators permitted to use both the `arm` and `arm-realtime` services. The workload relies on the isolated network namespace as its trust boundary. Do not enable this mode on host networking or shared namespaces. Processes with access to both internal loopback sockets share that trust. Direct browser WebSocket sessions cannot substitute for a realtime peer.
+
+The managed gateway obtains the device grants and verifies the device identity. Each motor request must match the live realtime session and client. A bus operation also requires a current realtime challenge. Reconnecting closes the control panel. The existing device-side diagnostic secret, when configured, remains usable by authorized tools. No such secret is needed by the signed-in viewer.
+
+**Standalone deployments.** To enable the existing password mode without Admiral session access:
 
 1. Create a token of at least 32 characters, for example with `openssl rand -hex 24`.
 2. Upload it as a secret file at `/admrl/secrets/gem-arm-token`, then restart the workload. This also gives the service access to serial ports.
 3. Plug in the USB adapters, now or later. The panel shows when each one is found. Many ESP32 boards use the same USB chip as the servo adapter, so keep them off this device. Motor power is separate: USB carries only data.
 4. Support the arm, keep the power cutoff in reach, enter the token and connect one bus at a time. Connecting only reads.
 
-The shoulder needs **Hold here** before it moves, and that pose becomes 0°. A servo switches torque on with its first move. Drag a handle or use the arrow keys. A click elsewhere on the track does nothing.
+### Diagnose a zero J1 reading after power-up
 
-- A command that is not sent within 180 ms is dropped. A failed command is never repeated.
-- One operator holds the motors at a time, for five seconds after their last command.
-- **Disconnecting, closing the page or losing the link does not stop a move or release torque.** Use **Release torque** or cut the power.
-- Joint readings stay out of the telemetry log and recordings.
-- Servo IDs cannot be changed here. Assign them on the bench first.
+The GDS68 can keep sending valid idle heartbeats and report exactly zero position and velocity in every CAN estimate (0x029) even when the shoulder rotates. Treat that reading as unknown. The worker drops taught J1 limits and blocks teaching and Hold. Reconnecting the adapter does not restore the drive's reference.
 
-`scripts/simulate.py` shows the same panel with simulated motors.
+When the single CAN node is ID 1 and idle, **Read J1 counts** requests the separate encoder counters with a standard remote frame (0x02A). This is an explicit diagnostic on the physical bus. It sends no position, mode or calibration commands. The display and recording keep the signed multi-turn count and single-turn count separate from the broadcast turns. Counts are in ticks. The recorded zero remains the broadcast value. No tick value is used to hold the arm or set a travel limit.
+
+Disconnect CAN to stop reading. The reader also stops if the drive leaves idle, a nonzero estimate returns, a fault appears, the first or two consecutive replies time out, or telemetry is interrupted. In an established stream one missed reply clears the displayed counts. A fresh idle heartbeat and zero estimate must both arrive before the next read. Check the drive's own firmware, counts per rotor turn and reference before using a count to interpret a pose. See the [SteadyWin GIM6010-8 manual, CAN Simple messages](https://14180476.s21i.faiusr.com/61/ABUIABA9GAAgzpi6wQYoh9D9CQ.pdf#page=48).
+
+### Live arm and encoder capture
+
+Choose **Live arm** in the viewer. When the recorded profile is active, choose **Open motor controls** for physical sliders. **Calibration and advanced controls** exposes the editable preview and recording tools. The scene camera and four-joint model share the current hardware session. No motor token is needed to view connected encoders. If CAN is idle with a zero estimate and direct counts have stopped, open the motor panel and choose **Read J1 counts**.
+
+- The hanging pose is displayed as four relative zeros. The initial map comes from a single manual sweep on the staging arm. In J1–J4 order the references are 1136, 2190, 3921 and 3101 ticks. The visual model adds approximate joint angles of 180°, 180°, 90° and 0° to align the printed housings. **Set rest here** redefines the reference on all joints.
+- J1 uses 16,384 ticks per motor revolution and 8 motor turns per output turn. Positive J1 counts appeared clockwise in the recorded camera view. The STS servos use 4096 ticks per turn. Between reports the viewer chooses the shorter rotation across zero. On initial connection it chooses the turn closest to the preview range midpoint. Counts after a gap do not establish the number of whole rotations.
+- **Capture ranges** starts a new in-memory recording of the available encoders. Move by hand, then **Finish capture** updates axes that moved at least 1°. **Save CSV** exports the latest capture including device feedback times, raw readings and relative angles. Save before reloading or starting again. Missing readings are blank. Keep the tab visible. A feedback gap ends capture.
+- Edit **Min °**, **Max °** or **Reverse** to tune the preview. A drag on the model or a slider previews the corresponding encoder value. **Back to live** resumes mirroring. The map is stored per browser, device and workload boot. **Reset map** restores the measured example. After a power cycle check the reference and use **Set rest here** in the hanging pose.
+- These are observed ranges for visual comparison. They never drive a motor or change taught travel. The powered controls below have their own settings.
+
+### Control the physical arm with live sliders
+
+On the staging Orin, `GEM_ARM_RECORDED=orin-hanging-v1` and Admiral access select the measured four-joint profile. Choose **Open motor controls**. The arm beside the camera follows the encoders, including J1 direct counts. The three handles below it command real STS servos. No marks are required. The 3D view keeps showing actual measurements while a handle is ahead of the arm.
+
+| Joint | STS ID | Original rest | Recorded ticks, unwrapped | Angle from rest |
+|---|---|---|---|---|
+| J2 shoulder roll | 1 | 2190 | 1976–4200 | −18.8° to +176.7° |
+| J3 arm twist | 3 | 3921 | 1306–4499 | −229.8° to +50.8° |
+| J4 elbow | 2 | 3101 | 2653–3355 | −39.4° to +22.3° |
+
+1. Confirm the arm, post and cables are clear in the direction of travel. The extremes came from different poses. Neither the camera nor the model detects contact. Watch the mechanism with the cutoff within reach.
+2. **Enable full travel** appears when J2 or J3 would cross the servo's single-turn boundary. With all joints supported, stationary and torque off, this optional action writes only the two fixed position offsets for this power session. It never writes a torque command, a goal or an EEPROM unlock. Other tools will see shifted raw readings. Recheck after a power cycle. Without this action, the live slider ends at the current single-turn boundary.
+3. Drag a handle and hold it at the desired position. The first movement can enable that servo. Each fresh dashboard report permits a new goal up to 22 ticks ahead, with a 5°/s command cap. Releasing the handle stops new requests. The servo can finish its last short move and holds torque. Switch joints once the previous joint settles. Support the arm before selecting **Release torque**.
+
+J2 and J3 cross zero in the original sweep. With the [Feetech STS position offsets and lock](https://ftservo.github.io/ftservo-wiki/reference/parameter/memory-sts/), 1040 and 854 ticks respectively move those spans to 936–3160 and 452–3645 in the servo registers. The worker checks offset and position readback before allowing motion. On a change to servo configuration, reconnect and check the readings. J1 needs an idle, stable reading near one of the two measured hanging poses. Its relative display uses (shadow count − 1136) × 360 / 131072. Zero drive estimates keep J1 motion locked.
+
+### Teach travel on the supported arm
+
+**Keep motor commands locked until a person at the bench can verify the entire working range.** The arm can hit the support post. A camera image and a pair of joint limits cannot certify clearance, especially when several joints move together. Use appropriate physical safeguards and independent power isolation. Do not force a joint or use the post as a stop.
+
+1. Check the motor identity and the mapping below. If a joint is uncertain or cannot be positioned by hand safely, leave it locked. Support the mechanism before releasing any torque. A joint can drop immediately.
+2. With torque off and the joint stationary, choose **Mark negative** at a conservative endpoint toward the lower simulated angle. Use **Mark positive** at the other endpoint. These actions read the encoder. The labels describe the simulated direction, so negative can have a higher raw reading. The worker rejects identical, very close or wraparound readings.
+3. Verify the supported pose is inside the marked interval. Check the full combination of allowed poses against the post, wiring, bench and neighbouring links. **Clear limits** discards both marks. A bus reconnect, worker restart or invalid reading can invalidate limits. Recheck the setup before each use.
+4. The shoulder requires **Hold here** to engage torque. The hold establishes 0° for its slider while the marked limits remain fixed in rotor turns. An STS servo can enable torque on the first move. Use the slider handle or arrow keys. The worker checks fresh measurements, taught limits and a 5°/s command cap on hardware. Observe the actual joint after every command.
+
+- The dashboard echoes a recent feedback timestamp for movement and marking. Commands older than 500 ms are rejected. The worker also checks its own 180 ms send deadline. A failed move is never retried.
+- One operator holds motor access for five seconds after the last command. Serial workers are not connected automatically on restart.
+- **Disconnecting, closing the page or losing the link does not cancel a goal already sent or release torque.** Release is separate from Stop following. The software controls do not replace a hardware emergency stop.
+- Joint readings stay out of the rolling telemetry log and simulator recordings. Servo IDs cannot be changed here.
+
+`scripts/simulate.py` uses simulated motors and needs no physical camera or teaching.
 
 ### Follow the simulator
 
-Test real motors against the virtual bench before the arm is finished. The simulator keeps drawing its own cameras and blocks. Connected motors copy the simulated arm's motion, whether it comes from an order, a voice request or manual driving.
+Only direct manual input from the controlling simulator session can drive physical following. The device rejects orders, scene changes, stunts, policy pickup and replay during hardware following. The dashboard also blocks the scripted demo. Switch following off before running those tasks.
 
-1. Leave the motors off the arm, or support the arm with nothing in reach.
-2. Connect the servos. For the shoulder, connect CAN and choose **Hold here**.
-3. Choose a travel limit, starting at ±5°, then **Follow the simulator**.
+1. Teach every connected STS motor and any active shoulder. For the shoulder choose **Hold here**. Wait for both the simulator and motors to settle.
+2. Take simulator control. With the arm supported, select the smallest travel setting and review the **Follow the simulator** confirmation. Real motor direction comes from the two measured marks.
+3. The worker follows relative changes from the measured starting pose within the tighter of the chosen travel and marked endpoints. It limits the next goal to roughly half a degree ahead of measured travel. Four selected axes do not reproduce the simulator's seven-axis tool path.
 
-Motion is relative to where each motor was at that moment and never leaves the travel limit or the servo's own limits. Motors move at up to 30°/s, so they lag behind fast moves. This limits each motor only. It does not detect collisions between links or anything else in reach.
-
-| Motor | Simulated joint |
+| Motor | Simulated joint to verify |
 | --- | --- |
 | Shoulder pitch (CAN) | 1, shoulder pitch |
-| Shoulder (ID 1) | 2, shoulder roll |
-| Forearm (ID 2) | 4, elbow |
-| Forearm rotation (ID 3) | 5, forearm twist |
+| Shoulder (ID 1, STS3095) | 2, shoulder roll |
+| Forearm (ID 2, STS3095) | 4, elbow |
+| Arm twist (ID 3, STS3250) | 3, rotation before the elbow |
 
-The three servo rows are inferred from the bench names. Check each one, and use **Reverse a motor** if it turns the wrong way.
-
-Following ends if a motor faults, the simulator's feedback stops or the dashboard disconnects. Motors then finish the last small move and hold, with torque on.
+Following stops issuing goals when operator ownership, fresh camera capture, feedback or expected torque is lost. A motor can finish its last goal and hold. The mappings are based on the bench names and require physical verification.
 
 ## Run the container locally
 
@@ -242,6 +291,18 @@ docker exec dora-arm-local python tests/exercise_record_replay.py
 
 ## Deploy on Admiral
 
+### Fast application-only build
+
+If the system packages, Python requirements, models and binaries are unchanged, set `BASE` to the current trusted ARM64 workload image pinned by digest. BuildKit skips the model and compiler stages, replaces the application directories and reruns the Python tests. Omit `DORA_RUNTIME` for a full build after dependency changes.
+
+```sh
+docker buildx build --platform linux/arm64 --load --build-arg DORA_RUNTIME="${BASE:?set the deployed image digest}" \
+  --build-arg IMAGE_REVISION="$(git rev-parse HEAD)" -t dora-arm:local .
+```
+
+Keep the current Orin service, GPU settings, device access, secrets and data volume when changing the image. Check that the arm is supported, no task or movement is active and a local operator can isolate power before restarting. Rebuild the local gateway with `make client` after viewer changes.
+
+
 The GitHub Actions workflow **Build and publish the ARM64 image** tests the graph and publishes a commit-tagged image to GHCR. You can also publish a local build to a registry the device can pull from. Set `IMAGE_REF` to its `registry/repository@sha256:…` reference and `REGISTRY_CREDENTIAL_ID` to the Admiral credential ID, if needed. The compatibility template below isolates devices and grants access to all attached secret files. Check device access before replacing a CUDA configuration. Offline fulfilment needs no secret files.
 
 ```sh
@@ -255,10 +316,10 @@ With the CLI signed in to the intended organisation, review the preview and save
 | EdgeWire service | Port | Purpose |
 | --- | --- | --- |
 | `arm-realtime` | UDP 8081 | Operator commands and measured feedback |
-| `arm` | TCP 8080 | Dashboard, `/healthz`, `/api/state`, orders and policy requests at `/api/gem` |
+| `arm` | TCP 8080 | Dashboard, `/healthz`, `/api/state`, `/camera/scene.mjpg`, orders and policy requests at `/api/gem` |
 | `foxglove` | TCP 8765 | Foxglove WebSocket stream |
 
-Verify a deployment using a signed-in CLI and Python 3 with `aiohttp` installed. The script checks that HTTP and Foxglove show advancing feedback from the same Dora workload. It opens temporary EdgeWire forwards and sends no motion commands.
+Verify a deployment using a signed-in CLI and Python 3 with `aiohttp` installed. The script checks that HTTP and Foxglove show advancing feedback from the same Dora workload. It opens temporary EdgeWire forwards and sends no motion commands. Add `--scene-camera` to check for two different complete JPEGs without saving them.
 
 ```sh
 python3 scripts/check_edgewire.py --device "$DEVICE" --org "$ADMRL_ORG"

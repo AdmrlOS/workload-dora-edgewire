@@ -20,7 +20,7 @@ let retryTimer=null,retryDelay=500,retryEnabled=false,lastDeviceAt=null;
 let interruption=null,lastRecovery=null,lastVerifiedRoute=null;
 const format=(x,n=1)=>Number.isFinite(x)?x.toFixed(n):'—';
 $('endpoint').textContent=location.host;
-let benchView=null,expanded=null;
+let benchView=null,expanded=null,armModel=null;
 const feeds={};
 for(const [id,canvasId] of [['wrist','gripper-view'],['head','head-view']]){
   const panel=$(id+'-panel'),button=$(id+'-expand');
@@ -33,22 +33,48 @@ for(const [id,canvasId] of [['wrist','gripper-view'],['head','head-view']]){
     panel.classList.toggle('expanded',enlarge);
     button.setAttribute('aria-pressed',String(enlarge));
     button.title=enlarge?'Restore camera size':'Enlarge camera';
-    button.setAttribute('aria-label',button.title+' · '+id);
+    button.setAttribute('aria-label',button.title+' · '+(feed.scene?'Scene camera':id));
     button.focus?.();
   };
 }
 try{
   view=new ArmView($('arm'));
   if(feeds.wrist.virtual)pov=new ArmView($('gripper-view'),{pov:true});
-  if(feeds.head.virtual)benchView=new ArmView($('head-view'),{head:true});
 }catch(error){$('scene-overlay').textContent=error.message;}
 let modelReady=!ArmView.loadModel,modelError=false;
 if(view&&!modelReady){
   ArmView.loadModel().then(model=>{
+    armModel=model;
     for(const renderer of [view,pov,benchView])renderer?.installModel(model);
     modelReady=true;
     cameraHealth();
   }).catch(error=>{modelError=true;console.error(error);});
+}
+function selectBench(state){
+  const head=feeds.head;
+  if(state.runtime==='dora'&&state.gem?.scene_camera===true&&head.autoScene){
+    if(!head.scene){
+      benchView=null;
+      $('head-title').textContent='Scene camera';
+      $('head-expand').setAttribute('aria-label','Enlarge scene camera');
+      $('scene-note').hidden=false;
+      head.attachPreview($('motor-preview'),$('motor-camera-status'));
+      new ResizeObserver(([entry])=>{
+        $('motors').style.setProperty('--camera-top',(entry.target.offsetHeight+8)+'px');
+      }).observe(document.querySelector('header'));
+    }
+    $('motor-camera').hidden=!state.gem.arm||state.gem.arm.demo;
+    head.showScene();
+    return;
+  }
+  if(head.scene)head.pauseScene();
+  // Wait for the device capabilities before creating a third WebGL renderer.
+  if(head.virtual&&view&&!benchView){
+    try{
+      benchView=new ArmView($('head-view'),{head:true});
+      if(armModel)benchView.installModel(armModel);
+    }catch(error){$('head-status').textContent=error.message;}
+  }
 }
 function cameraHealth(){
   const fresh=freshSimulationFeedback()&&!!latestFeedback&&(!isGem()||modelReady);
@@ -72,6 +98,10 @@ function leaveLiveMotion(){
 }
 function simulationLive(now=performance.now()){
   return !recordingIsReplaying()&&freshSimulationFeedback(now);
+}
+function physicalFollowing(){
+  const arm=current?.gem?.arm;
+  return !!arm?.following&&!arm.demo;
 }
 function freshSimulationFeedback(now=performance.now()){
   return current?.runtime==='dora'&&current.arm.simulated===true&&current.healthy&&lastAt>0&&now-lastAt<feedbackTimeout&&!document.hidden;
@@ -136,6 +166,7 @@ function updateTargets(){
   targets.forEach((v,i)=>{jointInputs[i].value=v;$('target-'+i).textContent='target '+(i===targets.length-1?format(v*1000,0)+' mm':format(v*180/Math.PI,0)+'°');});
 }
 function health(){
+  if(demo&&physicalFollowing())return endDemo('Scripted demo stopped while physical motors follow.');
   const elapsed=lastAt?performance.now()-lastAt:Infinity,live=elapsed<feedbackTimeout&&current?.runtime==='dora'&&current.healthy;
   const previousRecordingMode=recordingControls.state?.mode;
   recordingControls.update(current?.recording,freshSimulationFeedback(),session,token,boot);
@@ -155,7 +186,9 @@ function health(){
   $('feedback-hz').textContent=live?format(current.topics['joint_states'].hz,1):'—';
   cameraHealth();
   const virtualCount=Number(feeds.wrist.virtual)+Number(feeds.head.virtual);
-  $('render-state').textContent=!virtualCount?'External video':recordingIsReplaying()?'Virtual views · Replay':live?'Dora feedback':'Awaiting feedback';
+  $('render-state').textContent=feeds.head.scene&&feeds.wrist.virtual?
+    (recordingIsReplaying()?'Wrist replay · Scene independent':'Scene + virtual wrist'):
+    !virtualCount?'External video':recordingIsReplaying()?'Virtual views · Replay':live?'Dora feedback':'Awaiting feedback';
   $('feedback-age').textContent=lastAt?format(elapsed,0)+' ms since browser received feedback':'Waiting for feedback';
   if(!live&&held)stopGesture();
   feedbackArrivals=feedbackArrivals.filter(sample=>performance.now()-sample.at<10000);
@@ -172,7 +205,7 @@ function health(){
     ballReset=null;
     message('Ball reset not confirmed. Check the simulator before retrying.');
   }
-  $('demo-toggle').disabled=!!blockScene||!demo&&(!!ballReset||!(ready&&physics&&latestFeedback?.ball&&current.arm.scene));
+  $('demo-toggle').disabled=!demo&&(physicalFollowing()||!!blockScene||!!ballReset||!(ready&&physics&&latestFeedback?.ball&&current.arm.scene));
   $('demo-toggle').textContent=demo?'End demo':'Scripted demo';
   $('scene-random').hidden=!current?.arm?.capabilities?.random_ball;
   $('scene-reset').disabled=!!blockScene||!manual||!physics||!!ballReset;
@@ -316,6 +349,7 @@ function receive(event){
       current.healthy=previous.healthy;
       current.recording=previous.recording;
     }
+    selectBench(state);
     if(!configured)configure(state);
     receiveFeedback(state.observations['arm/feedback'],now);
     $('boot').textContent='Boot '+state.boot_id.slice(0,8);
@@ -368,6 +402,7 @@ function resetControl(){
 }
 function resetConnection(){
   resetControl();
+  if(feeds.head.scene)feeds.head.pauseScene();
   lastSessionSequence=-1;lastDeviceAt=null;lastAt=0;lastTick=-1;
   latestFeedback=null;routeFrame=null;lastVerifiedRoute=null;lastEchoAt=0;echoPending.clear();
   feedbackArrivals=[];feedbackGapAt=0;
@@ -576,7 +611,7 @@ function endDemo(text){
 }
 $('demo-toggle').onclick=()=>{
   if(demo){endDemo('');return;}
-  if(ballReset||!owned||!simulationLive()||!latestFeedback?.ball||!current.arm.scene||latestFeedback.stop_latched)return;
+  if(physicalFollowing()||ballReset||!owned||!simulationLive()||!latestFeedback?.ball||!current.arm.scene||latestFeedback.stop_latched)return;
   stopGesture();
   const ball=latestFeedback.ball;
   const useCurrent=ball.randomized&&!ball.held&&!ball.placed;
@@ -724,7 +759,12 @@ $('move').addEventListener('pointerdown',e=>{e.preventDefault();$('move').setPoi
 $('move').addEventListener('keydown',e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();if(!e.repeat)startGesture();}});
 $('move').addEventListener('keyup',stopGesture);
 window.addEventListener('pointerup',()=>{if(!canvasDrag?.finishUntil)stopGesture();});window.addEventListener('pointercancel',stopGesture);window.addEventListener('blur',stopGesture);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopGesture();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    stopGesture();
+    if(feeds.head.scene)feeds.head.pauseScene();
+  }
+});
 window.addEventListener('pagehide',stopConnection);
 window.addEventListener('pageshow',event=>{if(event.persisted)start();});
 window.addEventListener('online',()=>{

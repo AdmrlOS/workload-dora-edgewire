@@ -1,3 +1,6 @@
+# For application-only changes, BuildKit can reuse a trusted, digest-pinned
+# workload with identical system dependencies and model versions.
+ARG DORA_RUNTIME=runtime
 # Pin the models separately so a dashboard edit never invalidates the weights.
 FROM scratch AS language-weights
 ADD --checksum=sha256:3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597 \
@@ -144,7 +147,7 @@ RUN case "$TARGETARCH" in \
 
 # Directly above the pinned base: a device downloads every layer after the first
 # one that changed, so unchanged weights must come before anything that varies.
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS runtime
 COPY --from=models /models/ /
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libgcc-s1 libstdc++6 python3-venv tini util-linux \
@@ -168,6 +171,11 @@ RUN ln -s /usr/local/lib/llama/llama-server /usr/local/bin/llama-server \
     && llama-server --version \
     && whisper-server --help >/dev/null \
     && LD_LIBRARY_PATH=/opt/piper piper --version
+
+FROM ${DORA_RUNTIME}
+WORKDIR /opt/demo
+# A previous release may contain Python modules or assets no longer in use.
+RUN rm -rf dora_arm scripts www foxglove tests models licenses
 COPY dataflow.yml .
 COPY dora_arm/ dora_arm/
 COPY scripts/entrypoint.py scripts/policy_demo.py scripts/
@@ -178,7 +186,9 @@ COPY foxglove/ foxglove/
 COPY tests/ tests/
 COPY LICENSE NOTICE ./
 COPY licenses/ licenses/
-RUN dora --version && GEM_LLM_MODEL=/nonexistent python -m unittest discover -s tests
+# Include the workstation-side recorder and analysis helpers for tests only.
+RUN --mount=type=bind,source=scripts,target=/opt/demo/scripts,ro \
+    dora --version && GEM_LLM_MODEL=/nonexistent python -m unittest discover -s tests
 ARG IMAGE_REVISION=development
 LABEL org.opencontainers.image.title="Dora × EdgeWire GEM arm simulator" \
       org.opencontainers.image.description="GEM and PincOpen simulation with wrist and bench cameras, EdgeWire and Foxglove" \

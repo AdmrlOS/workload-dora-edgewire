@@ -7,6 +7,11 @@
 !scripts/
 !scripts/entrypoint.py
 !scripts/policy_demo.py
+!scripts/record_arm.py
+!scripts/audit_arm.py
+!scripts/check_edgewire.py
+!scripts/arm_landmarks.py
+!scripts/map_arm.py
 !www/
 !www/**
 !foxglove/

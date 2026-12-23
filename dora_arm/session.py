@@ -59,6 +59,9 @@ class ControlSession:
                 state = self.store.snapshot()
                 if not self.captures or state.get('runtime') != 'dora' or not state['arm']['simulated']:
                     raise ValueError('The Dora simulator recorder is unavailable')
+                motors = state.get('gem', {}).get('arm') or {}
+                if action == 'replay' and motors.get('following') and not motors.get('demo'):
+                    raise ValueError('Stop physical following before replay')
                 if action == 'replay' and state.get('gem', {}).get('active'):
                     raise ValueError('Stop the active simulator task before replay')
                 token = data.get('freshness_token')

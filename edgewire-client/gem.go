@@ -19,6 +19,7 @@ const (
 	gemRequestLimit        = 1 << 20
 	gemResponseHeaderLimit = 32 << 10
 	gemResponseLimit       = 1 << 20
+	motorIdleTimeout       = 60 * time.Second
 )
 
 // The image pair goes over a dedicated reliable stream, leaving the deadline
@@ -79,46 +80,40 @@ func (g *gateway) gem(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	grant, err := g.auth.credentialFor(ctx, "arm")
+	// Unlock and connect warm the same HTTP connection used by subsequent
+	// motor commands. Opening a fresh EdgeWire link takes longer than the
+	// device's feedback deadline. Neither a command nor its timestamp is changed.
+	var op struct{ Op string }
+	warm := json.Unmarshal(payload, &op) == nil && op.Op == "arm"
+	session, err := g.gemAccess(ctx, warm)
 	if err != nil {
 		fail(http.StatusUnauthorized, "Cannot obtain arm access. Check your Admiral sign-in.")
 		return
 	}
-	// Revocation can take a network round trip. Sign-out also drains issued
-	// grants, and release is idempotent.
-	defer func() { go grant.release() }()
-	defer context.AfterFunc(grant.account, cancel)()
-	defer time.AfterFunc(time.Until(grant.ExpiresAt), cancel).Stop()
-	dial := g.gemDial
-	if dial == nil {
-		dial = g.openGEM
-	}
+	reuse := false
+	defer func() {
+		if reuse && ctx.Err() == nil {
+			session.idle = time.AfterFunc(motorIdleTimeout, session.end)
+		} else {
+			session.end()
+		}
+	}()
+	defer context.AfterFunc(session.ctx, cancel)()
 	// A new request with a fixed destination leaves browser cookies, auth,
 	// redirects and arbitrary headers outside the trusted device stream.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://gem/api/gem", bytes.NewReader(payload))
-	if err != nil || ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil || session.ctx.Err() != nil {
 		fail(http.StatusGatewayTimeout, "GEM request expired.")
 		return
 	}
 	req.Header.Set("Origin", "http://gem")
 	req.Header.Set("Content-Type", "application/json")
-	transport := &http.Transport{
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			conn, err := dial(ctx, grant.Token)
-			if err != nil {
-				return nil, err
-			}
-			if conn.route()["authenticated"] != true {
-				conn.Close()
-				return nil, errors.New("GEM device identity could not be verified")
-			}
-			return conn, nil
-		},
-		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: gemResponseHeaderLimit,
-	}
-	resp, err := transport.RoundTrip(req)
+	// bytes.Reader normally enables an automatic resend when a reused
+	// socket breaks on write. Never let a motor POST be rewound.
+	req.GetBody = nil
+	resp, err := session.transport.RoundTrip(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || session.ctx.Err() != nil {
 			fail(http.StatusGatewayTimeout, "GEM request expired.")
 		} else {
 			fail(http.StatusBadGateway, connectionFailure(err))
@@ -132,6 +127,74 @@ func (g *gateway) gem(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadGateway, "Invalid GEM device response.")
 		return
 	}
+	reuse = warm && !resp.Close
 	w.WriteHeader(resp.StatusCode)
 	w.Write(result)
+}
+
+type gemSession struct {
+	ctx       context.Context
+	end       context.CancelFunc
+	transport *http.Transport
+	idle      *time.Timer // owned by the single gemBusy handler
+}
+
+func (g *gateway) gemAccess(ctx context.Context, warm bool) (*gemSession, error) {
+	if warm {
+		if s := g.motorSession.Load(); s != nil {
+			if s.idle != nil && s.idle.Stop() && s.ctx.Err() == nil {
+				return s, nil
+			}
+			s.end()
+		}
+	}
+	grant, err := g.auth.credentialFor(ctx, "arm")
+	if err != nil {
+		return nil, err
+	}
+	// Match the sign-in validity check in credentialFor. A browser request's
+	// lifetime is shorter than the authenticated device session.
+	expires := grant.ExpiresAt
+	g.auth.mu.Lock()
+	if loginEnd := g.auth.login.ExpiresAt.Add(-30 * time.Second); g.auth.cli == "" && loginEnd.Before(expires) {
+		expires = loginEnd
+	}
+	g.auth.mu.Unlock()
+	lifetime, end := context.WithDeadline(grant.account, expires)
+	s := &gemSession{ctx: lifetime, end: end, transport: g.armTransport(lifetime, grant.Token, warm)}
+	if warm {
+		g.motorSession.Store(s)
+	}
+	context.AfterFunc(lifetime, func() {
+		g.motorSession.CompareAndSwap(s, nil)
+		s.transport.CloseIdleConnections()
+		grant.release() // also drained by sign-out, idempotent
+	})
+	return s, nil
+}
+
+// Cameras use separate connections, outside the GEM request lock.
+func (g *gateway) armRoundTrip(req *http.Request, token string) (*http.Response, error) {
+	return g.armTransport(req.Context(), token, false).RoundTrip(req)
+}
+
+func (g *gateway) armTransport(ctx context.Context, token string, warm bool) *http.Transport {
+	dial := g.gemDial
+	if dial == nil {
+		dial = g.openGEM
+	}
+	return &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			conn, err := dial(ctx, token)
+			if err != nil {
+				return nil, err
+			}
+			if conn.route()["authenticated"] != true {
+				conn.Close()
+				return nil, errors.New("GEM device identity could not be verified")
+			}
+			return conn, nil
+		},
+		MaxConnsPerHost: 1, DisableKeepAlives: !warm, DisableCompression: true, MaxResponseHeaderBytes: gemResponseHeaderLimit,
+	}
 }

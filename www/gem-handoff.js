@@ -20,14 +20,14 @@
   root.innerHTML = `
     <details class="joint-details" id="gh-setup">
       <summary><span>SHADOW ONLY</span>Physical GEM setup</summary>
-      <p class="note">Test ACT or X-VLA with one stationary pose from your arm. The dashboard keeps all motion in the simulator.</p>
+      <p class="note">Test ACT or X-VLA with one stationary pose from your arm. A prediction here sends no motor commands.</p>
       <div id="gh-columns">
         <div>
           <p class="eyebrow">01 / Camera mapping</p>
           ${feeds.map(name => `<label>${name === 'head' ? 'Bench' : 'Wrist'} · ${equipment[name]}
             <input id="gh-${name}" type="text" autocomplete="off" spellcheck="false" placeholder="Virtual"></label>`).join('')}
-          <div class="view-modes">${button('apply', 'Use MJPEG feeds')}${button('virtual', 'Restore virtual')}</div>
-          <p class="note">Use forwarded .mjpg or .mjpeg URLs. Leave a feed blank to keep it virtual. Applying feeds reloads the dashboard.</p>
+          <div class="view-modes">${button('apply', 'Use MJPEG feeds')}${button('virtual', 'Restore virtual')}${button('auto', 'Auto camera')}</div>
+          <p class="note">Use forwarded .mjpg or .mjpeg URLs. Blank feeds stay virtual. Auto camera uses the device’s scene camera when available and a virtual wrist. Changing feeds reloads the dashboard.</p>
           <details id="gh-map">
             <summary>Joint directions and offsets</summary>
             <p class="note">Model angle = direction × measured degrees + offset. Start with your calibrated follower readings. The defaults assume matching axes.</p>
@@ -175,9 +175,11 @@
     }
   } catch { /* Session storage is optional. */ }
 
-  function swap(virtual) {
+  function swap(mode) {
     const url = new URL(location.href);
-    const p = virtual ? null : profile();
+    const p = mode === 'apply' ? profile() : null;
+    if (mode === 'auto' || p?.cameras.head.url) url.searchParams.delete('scene');
+    else url.searchParams.set('scene', 'virtual');
     for (const name of feeds) {
       if (p?.cameras[name].url) url.searchParams.set(name, p.cameras[name].url);
       else url.searchParams.delete(name);
@@ -195,8 +197,7 @@
       try { await handler(); } catch (error) { status(error.message, true); }
     };
   };
-  action('apply', () => swap(false));
-  action('virtual', () => swap(true));
+  for (const mode of ['apply','virtual','auto']) action(mode, () => swap(mode));
   action('save', () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(profile(), null, 2)+'\n'], {type:'application/json'}));
     const link = document.createElement('a');

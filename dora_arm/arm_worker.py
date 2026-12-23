@@ -10,6 +10,7 @@ import sys
 import time
 
 from .serial_port import ArmError
+from .travel import Travel
 from .servo_bus import BAUDS, ServoBus, ServoPort
 from .shoulder import CANable, RATES, Shoulder
 
@@ -36,6 +37,7 @@ def run(bus, path, rate, lines=sys.stdin.fileno, out=sys.stdout):
         device = connect(bus, path, rate)
         if bus == 'sts':
             device.scan()
+        controls = device if path == 'demo' else Travel(bus, device)
         source, buffer, due, report = lines(), b'', 0, 0
         while True:
             now = time.monotonic()
@@ -43,7 +45,7 @@ def run(bus, path, rate, lines=sys.stdin.fileno, out=sys.stdout):
                 device.poll()
                 due = now+device.poll_seconds
                 if now >= report:
-                    say(state=device.snapshot())
+                    say(state=controls.snapshot())
                     report = now+.1
             if not select.select([source], [], [], max(0, due-time.monotonic()))[0]:
                 continue
@@ -54,8 +56,8 @@ def run(bus, path, rate, lines=sys.stdin.fileno, out=sys.stdout):
             for line in requests:
                 request = json.loads(line)
                 allowed = lambda at=request['at']: 0 <= time.monotonic()-at < COMMAND_SECONDS
-                error = device.command(request['action'], request['id'], request, allowed)
-                say(reply=request['seq'], error=error, state=device.snapshot())
+                error = controls.command(request['action'], request['id'], request, allowed)
+                say(reply=request['seq'], error=error, state=controls.snapshot())
     except ArmError as exc:
         moved = isinstance(device, Shoulder) or bool(device and device.units)
         say(failed=str(exc)+(WARNING if moved else ''))

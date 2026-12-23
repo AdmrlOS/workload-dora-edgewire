@@ -144,7 +144,10 @@ async function main() {
     await page.waitForLoadState('load');
     assert.equal(await ui('sample').inputValue(),'');
     assert.equal(await ui('offset3').inputValue(),'3');
-    await Promise.all([page.waitForURL(url=>!url.search),ui('virtual').click()]);
+    await Promise.all([page.waitForURL(url=>url.search==='?scene=virtual'),ui('virtual').click()]);
+    await page.waitForLoadState('load');
+    await ui('setup').locator('> summary').click();
+    await Promise.all([page.waitForURL(url=>!url.search),ui('auto').click()]);
     assert.deepEqual(issues,[]);
     console.log('GEM camera mapping, read-only preview and one-shot ACT and X-VLA consent passed.');
   } finally { await browser.close(); }

@@ -87,6 +87,34 @@ async def foxglove_ticks(client, url, boot_id):
     raise RuntimeError("Foxglove closed before two live samples arrived")
 
 
+async def scene_frames(client, url):
+    """Verify live transport without persisting any camera image."""
+    base = url.rstrip("/")
+    async with client.get(base + "/camera/scene.mjpg", headers={"Origin": base},
+                          allow_redirects=False) as response:
+        response.raise_for_status()
+        if response.content_type != "multipart/x-mixed-replace":
+            raise ValueError("Expected an MJPEG scene stream")
+        stream = response.content
+        first = None
+        for count in range(1, 9):
+            if (await stream.readline() != b"--frame\r\n" or
+                    await stream.readline() != b"Content-Type: image/jpeg\r\n"):
+                raise ValueError("Invalid scene frame header")
+            size = re.fullmatch(rb"Content-Length: ([0-9]{1,7})\r\n", await stream.readline())
+            if not size or not 4 <= int(size[1]) <= 2*1024*1024 or await stream.readline() != b"\r\n":
+                raise ValueError("Invalid scene frame length")
+            image = await stream.readexactly(int(size[1]))
+            if (not image.startswith(b"\xff\xd8") or not image.endswith(b"\xff\xd9") or
+                    await stream.readexactly(2) != b"\r\n"):
+                raise ValueError("Invalid JPEG in scene stream")
+            if first is None:
+                first = image
+            elif image != first:
+                return count
+        raise ValueError("Scene stream repeated the same JPEG eight times")
+
+
 async def check(args):
     async with AsyncExitStack() as stack:
         if args.device:
@@ -96,13 +124,18 @@ async def check(args):
             http_url, ws_url = args.http, args.foxglove
         async with asyncio.timeout(25), ClientSession() as client:
             first = await state(client, http_url, "/healthz")
+            if args.scene_camera:
+                if first["gem"].get("scene_camera") is not True:
+                    raise ValueError("Workload has no scene camera")
+                frames = await scene_frames(client, http_url)
             ticks = await foxglove_ticks(client, ws_url, first["boot_id"])
             last = await state(client, http_url, "/api/state")
         http_ticks = [sample["observations"]["arm/feedback"]["tick"] for sample in (first, last)]
         if first["boot_id"] != last["boot_id"] or http_ticks[1] <= http_ticks[0]:
             raise ValueError("Dora state restarted or its feedback tick stopped advancing")
         return {"runtime": "dora", "boot_id": last["boot_id"], "image_revision": last["image_revision"],
-                "http_ticks": http_ticks, "foxglove_ticks": ticks}
+                "http_ticks": http_ticks, "foxglove_ticks": ticks,
+                **({"scene_frames_until_change": frames} if args.scene_camera else {})}
 
 
 if __name__ == "__main__":
@@ -111,11 +144,12 @@ if __name__ == "__main__":
     parser.add_argument("--org", help="Admiral organization, defaults to the CLI environment")
     parser.add_argument("--http", help="Existing arm HTTP base URL")
     parser.add_argument("--foxglove", help="Existing Foxglove WebSocket URL")
+    parser.add_argument("--scene-camera", action="store_true", help="Require changing MJPEG frames from the scene camera")
     options = parser.parse_args()
     if not ((options.device and not options.http and not options.foxglove) or
             (options.http and options.foxglove and not options.device and not options.org)):
         parser.error("use --device [--org] or both --http and --foxglove")
     try:
         print(json.dumps(asyncio.run(check(options)), indent=2))
-    except (OSError, ClientError, ValueError, RuntimeError, KeyError, struct.error, TimeoutError) as exc:
+    except (OSError, EOFError, ClientError, ValueError, RuntimeError, KeyError, struct.error, TimeoutError) as exc:
         sys.exit(f"Verification failed: {exc or type(exc).__name__}")

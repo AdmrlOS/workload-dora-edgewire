@@ -124,7 +124,8 @@ async def serve():
 
     udp = DatagramService(store, gate, changed.set, on_metrics, captures=captures)
     endpoints = [(web.AppRunner(create_app(store, gate, web_root=web_root, on_metrics=on_metrics,
-                  on_command=changed.set, feedback_signal=web_feedback, captures=captures), access_log=None),
+                  on_command=changed.set, feedback_signal=web_feedback, captures=captures,
+                  motor_viewer=None if preview else udp.motor_viewer), access_log=None),
                   int(os.environ.get("PORT", 8080))),
                  (web.AppRunner(create_foxglove_app(store), access_log=None),
                   int(os.environ.get("FOXGLOVE_PORT", 8765)))]
