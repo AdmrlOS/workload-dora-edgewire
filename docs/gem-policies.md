@@ -27,7 +27,7 @@ This is a single visual observation at a fixed survey pose followed by local fee
 
 ## Compare checkpoints
 
-**Test ACT** and **Test X-VLA** evaluate a camera pair in shadow mode. Each displays the first predicted pose, chunk length, GPU inference time and revision. Memory is peak PyTorch allocation for the most recent prediction. GPU load is sampled from Jetson sysfs where available. Switching checkpoints evicts the old model. The first call includes cold initialization and may take several seconds. Inference timing excludes checkpoint loading and network transfer. Total task time includes the survey, camera exchange, warmup, inference and manipulation after device acceptance.
+**Test ACT** and **Test X-VLA** evaluate a camera pair in shadow mode. Each displays the first predicted pose, chunk length, GPU inference time and revision. Memory is peak PyTorch allocation for the most recent prediction. GPU load is sampled from Jetson sysfs where available. Switching checkpoints evicts the old model. The first call includes cold initialization and may take several seconds. Inference timing excludes checkpoint loading and network transfer. Total task time includes the survey, camera exchange, warmup, inference and manipulation after device acceptance. X-VLA leaves memory after a minute without use, because it would otherwise push the voice model out to swap. Its next test reloads it, which takes 7 to 12 seconds.
 
 | Policy | Pinned revision | Native prediction |
 | --- | --- | --- |

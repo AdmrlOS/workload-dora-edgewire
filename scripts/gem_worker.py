@@ -15,6 +15,8 @@ sys.path.insert(0, str(HERE))
 ROOT = Path('/data/dora-arm')
 ADAPTER = HERE.parent / 'models/gem-act/ball.npz'
 LIMIT = 1024 * 1024
+# X-VLA holds 1.7 GB. Kept loaded, it pushed the voice model out to swap.
+IDLE_UNLOAD = 60  # seconds
 
 
 def decode(value):
@@ -35,10 +37,7 @@ class Worker:
             return
         import torch
         torch.set_num_threads(2)
-        self.name = self.policy = None
-        gc.collect()
-        if self.device == 'cuda':
-            torch.cuda.empty_cache()
+        self.unload()
         if name == 'act':
             from gem_act import REVISION
             from gem_act_engine import load_act
@@ -54,6 +53,13 @@ class Worker:
         else:
             raise ValueError('Unknown model')
         self.name = name
+
+    def unload(self):
+        self.name = self.policy = None
+        gc.collect()
+        if self.device == 'cuda':
+            import torch
+            torch.cuda.empty_cache()
 
     def predict(self, data):
         before = time.perf_counter()
@@ -100,7 +106,13 @@ def serve(address, worker):
         server.bind(address)
         server.listen(2)
         while True:
-            with server.accept()[0] as conn:
+            server.settimeout(IDLE_UNLOAD if worker.name == 'xvla' else None)
+            try:
+                conn = server.accept()[0]
+            except TimeoutError:
+                worker.unload()
+                continue
+            with conn:
                 conn.settimeout(15)
                 try:
                     line = conn.makefile('rb').readline(LIMIT+1)
