@@ -222,7 +222,13 @@ window.ArmView = class ArmView {
     this.render(this.disc,this.mul(this.T(x,y,.004),this.S(r,r,1)),[0,0,0]);
     gl.uniform1f(this.shadow,0);gl.depthMask(true);gl.disable(gl.BLEND);
   }
-  packingBench(base,blocks){
+  // A held cube is fixed in the jaws, which move between the device's samples.
+  // Older takes have neither a grip nor an orientation.
+  cubeFrame(b,wrist){
+    if(b.held&&b.grip)return this.mul(wrist,this.T(...this.geometry.tool_offset.map((v,i)=>v+b.grip[i])));
+    return this.mul(this.T(...b.p),this.Rz(b.q?2*Math.atan2(b.q[2],b.q[3]):0));
+  }
+  packingBench(base,blocks,wrist){
     const paint={red:[.99,.23,.27],blue:[.18,.56,1],yellow:[1,.80,.16],green:[.14,.85,.45]};
     // Flush tray with four high-contrast recesses and ticks at the front.
     const slots=blocks.slots;
@@ -236,10 +242,9 @@ window.ArmView = class ArmView {
     }
     for(const b of blocks.items){
       if(b.broken!=null){this.debris(base,b,blocks.size,paint[b.color]);continue;}
-      const [x,y,z]=b.held?this.points[7].map((v,i)=>i===2?Math.max(.015,v-.011):v):b.p;
-      const side=blocks.size;
+      const side=blocks.size,frame=this.cubeFrame(b,wrist),[x,y,z]=frame.slice(12,15);
       this.contactShadow(x,y,.031,.82/(1+15*z));
-      this.block(base,[x,y,z],[side,side,side],paint[b.color]);
+      this.block(frame,[0,0,0],[side,side,side],paint[b.color]);
     }
   }
   debris(base,b,size,color){
@@ -258,13 +263,13 @@ window.ArmView = class ArmView {
       this.block(frame,[0,0,0],[2*half,2*half,2*half],color);
     }
   }
-  gemBench(){
+  gemBench({frames}){
     const base=this.I(),white=[.92,.93,.93],ink=[.14,.18,.25],metal=[.58,.64,.7];
     // Work surface with a 50 mm reference grid and a low, lined pickup tray.
     this.block(base,[.10,.05,-.014],[1.02,1.02,.024],[.15,.2,.28]);
     this.render(this.grid,this.mul(this.T(.10,.05,0),this.S(1/3,1/3,1)),[.22,.28,.37],this.gl.LINES);
     if(this.physical){this.contactShadow(0,0,.11,.56);return;}
-    if(this.scene.blocks)this.packingBench(base,this.scene.blocks);
+    if(this.scene.blocks)this.packingBench(base,this.scene.blocks,frames[6]);
     if(this.pickupSurface){
       this.render(this.pickupSurface,base,[.255,.33,.42]);
       this.render(this.pickupEdge,base,[.55,.68,.82],this.gl.LINES);
@@ -462,7 +467,7 @@ window.ArmView = class ArmView {
     this.vp=this.mul([f/aspect,0,0,0,0,f,0,0,0,0,-(far+near)/(far-near),-1,0,0,-2*far*near/(far-near),0],view);
     if(this.gem){
       this.points=pose.points;
-      this.gemBench();
+      this.gemBench(pose);
       this.gemArm(pose);
       return;
     }

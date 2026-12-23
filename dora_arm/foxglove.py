@@ -63,7 +63,7 @@ def packing_tray(arm, blocks):
         if item.get('broken') is not None:  # absent from older takes
             continue
         rgb = [v/255 for v in BLOCK_RGB[item['color']]]
-        cubes.append(primitive(item['p'], [blocks['size']]*3, rgb))
+        cubes.append(primitive(item['p'], [blocks['size']]*3, rgb, item.get('q', (0., 0., 0., 1.))))
 
 
 def scene_update(state, stamp):
@@ -133,7 +133,7 @@ def schema_fields():
     strings = dict(type='array', items=text)
     def fields(**props):
         return dict(type='object', properties=props)
-    cube = fields(id=integer, color=text, p=numbers, held=boolean, slot={'type': ['integer', 'null']}, broken={'type': ['number', 'null']})
+    cube = fields(id=integer, color=text, p=numbers, q=numbers, held=boolean, grip={'type': ['array', 'null'], 'items': number}, slot={'type': ['integer', 'null']}, broken={'type': ['number', 'null']})
     blocks = fields(revision=integer, ack=integer, error={'type': ['string', 'null']},
                     miss_pending=boolean, size=number, slots=dict(type='array', items=numbers),
                     items=dict(type='array', items=cube))

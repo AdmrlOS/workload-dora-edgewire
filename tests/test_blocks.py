@@ -9,7 +9,7 @@ from unittest.mock import patch
 from dora_arm.blocks import BlockWorld, JITTER, SIZE, SLOTS, STOCK, SURVEY
 from dora_arm.control import ControlGate
 from dora_arm.datagram import DatagramService, MAX_DATAGRAM, encode
-from dora_arm.model import ArmController, HOME, PERIOD, TIP_FLOOR, inverse_kinematics, joint_frames
+from dora_arm.model import ArmController, HOME, PERIOD, TIP_FLOOR, inverse_kinematics, joint_frames, transform
 from dora_arm.simulator_node import Simulator, main
 from dora_arm.telemetry import Store
 
@@ -189,6 +189,30 @@ class BlockTests(unittest.TestCase):
             self.assertIsNotNone(state['error'])
             self.assertEqual([item['slot'] for item in state['items'][:i+1]],list(range(i+1)))
         self.assertGreaterEqual(rig.floor,TIP_FLOOR)
+
+    def test_held_cube_is_fixed_in_the_jaws_and_lands_flat(self):
+        rig = Rig()
+        xy = rig.action('shuffle')['items'][0]['p'][:2]
+        rig.move(pose(xy, .100))
+        rig.move(pose(xy, .026))
+        seen = []
+        # The zero-twist arm turns the hand by tens of degrees on the way.
+        for point, z in ((xy, .026), (xy, .100), (SLOTS[3], .100), (SLOTS[3], .035)):
+            cube = rig.move(pose(point, z, .022))['items'][0]
+            self.assertTrue(cube['held'])
+            origin, turn = joint_frames(rig.f['positions'])[-1]
+            self.assertLess(math.dist(cube['q'], turn), 1e-9)
+            x, y, z, w = turn
+            seen.append(transform(([0, 0, 0], (-x, -y, -z, w)), [a-b for a, b in zip(cube['p'], origin)]))
+        for local in seen[1:]:
+            self.assertLess(math.dist(local, seen[0]), 1e-4)  # the bench can lift a grasped cube
+        x, y, z, w = cube['q']
+        heading = math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+        self.assertGreater(abs(heading), math.radians(10))
+        rig.move(pose(SLOTS[3], .035))
+        cube = rig.move(pose(SLOTS[3], .100))['items'][0]
+        self.assertEqual(cube['q'][:2], [0., 0.])
+        self.assertAlmostEqual(2*math.atan2(*cube['q'][2:]), heading, delta=math.radians(3))
 
     def test_action_requires_valid_lease_and_disabled_command(self):
         r=Rig()

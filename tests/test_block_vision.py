@@ -39,6 +39,8 @@ class BlockVisionTests(unittest.TestCase):
         # Neither location is a site in the simulator's stock or tray layout.
         items = [dict(color="blue", p=[.256, .109, SIZE / 2]),
                  dict(color="red", p=[.161, .124, SIZE / 2])]
+        for item in items:
+            item["q"] = (0., 0., 0., 1.)
         frame = dict(size=SIZE, items=items, slots=[])
         pair = vision.render_pair(SURVEY, frame)
         empty = vision.render_pair(SURVEY, dict(frame, items=[]))
@@ -54,7 +56,7 @@ class BlockVisionTests(unittest.TestCase):
 
     def test_jaw_occlusion_filled_by_bench_camera(self):
         pose = inverse_kinematics([.189, .058, .117], HOME)
-        items = [dict(color="red", p=[.161, .124, SIZE / 2])]
+        items = [dict(color="red", p=[.161, .124, SIZE / 2], q=(0., 0., 0., 1.))]
         frame = dict(size=SIZE, items=items, slots=[])
         pair = vision.render_pair(pose, frame)
         self.assert_locations(vision.detect(pair), items)

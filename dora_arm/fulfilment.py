@@ -7,9 +7,11 @@ import random
 import secrets
 import time
 
+import numpy as np
+
 from .block_vision import render_pair, detect
 from .blocks import COLORS, SIZE, SLOTS, SURVEY, STOCK, SLOT_TOLERANCE
-from .model import HOME, inverse_kinematics, validate_positions
+from .model import GEOMETRY, HOME, grasp_point, inverse_kinematics, joint_frames, transform, validate_positions
 from .orders import parse_order
 from .session import ControlSession
 
@@ -39,6 +41,29 @@ FLOW = dict(Approach=(.010, .010), Descend=(.003, .010), Grasp=(.003, .005), Lif
 SURVEY_WITHIN = (.010, .015)
 
 
+def square_grasp(target, gap):
+    """Joint angles that point the jaws straight down, square to the bench.
+
+    The zero-twist solution turns the hand as the arm swings sideways, which
+    would set cubes down crooked. Start there and use the two spare twist joints
+    to remove the turn, taking the smallest joint step each time (Newton).
+    """
+    q = np.array(inverse_kinematics(target, HOME[:7]+[gap]))
+    for _ in range(12):
+        frames = joint_frames(q)
+        tool, turn = np.array(grasp_point(frames[-1])), ([0, 0, 0], frames[-1][1])
+        x, y, z = np.array([transform(turn, axis) for axis in np.eye(3)])
+        error = np.concatenate((target-tool, np.array([z[1]-y[2], x[2]-z[0], y[0]-x[1]])/2))
+        if abs(error).max() < 1e-6:
+            return validate_positions(q.tolist())
+        axes = np.array([transform(([0, 0, 0], quat), axis)
+                         for (_, quat), axis in zip(frames, GEOMETRY['axes'])])
+        origins = np.array([origin for origin, _ in frames])
+        jacobian = np.concatenate((np.cross(axes, tool-origins), axes), axis=1).T
+        q[:7] += np.linalg.lstsq(jacobian, error, rcond=None)[0]
+    raise ValueError('The jaws cannot reach this block squarely')
+
+
 def plan(xy, slot):
     """Check the complete path before approaching a visual detection."""
     if not any(math.dist(xy, centre) < SLOT_TOLERANCE for centre in SITES):
@@ -48,8 +73,7 @@ def plan(xy, slot):
              ('Grasp', xy, .026, .022), ('Lift', xy, .100, .022),
              ('Carry', drop, .100, .022), ('Lower', drop, .035, .022),
              ('Release', drop, .035, .060), ('Retract', drop, .100, .060)]
-    return {label: validate_positions(inverse_kinematics([*p, z], HOME[:7]+[gap]))
-            for label, p, z, gap in steps}
+    return {label: square_grasp([*p, z], gap) for label, p, z, gap in steps}
 
 
 def flail(rng):

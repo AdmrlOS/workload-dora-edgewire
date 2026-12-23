@@ -79,6 +79,18 @@ main.setState(survey,geometry,null,{blocks});
   assert(drawn.every(([x,y,z,side])=>z>=side/2-1e-9&&distance([x,y],[.2,.1])<.2));
   assert(drawn.slice(8).every(([,,z,side])=>Math.abs(z-side/2)<1e-9));
 }
+{
+  // A held cube turns with the jaws. A resting one keeps the heading it landed with.
+  main.setState(poses.at(-1).q,geometry,null,{blocks});
+  const {frames,points}=ArmView.gemPose(main.q,geometry),wrist=frames[6];
+  const held=main.cubeFrame({held:true,grip:[0,0,0],p:[9,9,9]},wrist);
+  assert(distance(held.slice(12,15),points[7])<1e-9);
+  assert(distance(held.slice(0,12),wrist.slice(0,12))<1e-9);
+  const a=.3,free=main.cubeFrame({held:false,grip:null,p:[.1,.2,.015],q:[0,0,Math.sin(a/2),Math.cos(a/2)]},wrist);
+  assert(distance(free.slice(0,2),[Math.cos(a),Math.sin(a)])<1e-9);
+  assert(distance(main.cubeFrame({held:true,p:[.1,.2,.015]},wrist).slice(12,15),[.1,.2,.015])<1e-9,'Older takes');
+  main.setState(survey,geometry,null,{blocks});
+}
 for(const close of [false,true]){
   main.framePackingTray(close);main.draw();
   const projected=slots.map(p=>main.project([...p,.015]));

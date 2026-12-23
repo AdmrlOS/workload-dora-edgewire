@@ -1,13 +1,13 @@
 """Tabletop simulation for the GEM packing demo, in metres with Z up.
 
-Axis-aligned cubes have a resting contact, friction and a geometric jaw
+Cubes have a resting contact, friction and a geometric jaw
 constraint. This is a simulated contact model, not a calibration for motors.
 """
 from dataclasses import dataclass, field
 import math
 import random
 
-from .model import HOME, clamp, inverse_kinematics, tool_tip
+from .model import HOME, clamp, grasp_point, inverse_kinematics, joint_frames, transform
 
 SIZE = .030
 STOCK = [[x, y] for y in (.018, .087, .156) for x in (.140, .207, .274)]
@@ -38,18 +38,31 @@ def validate_action(data):
         raise ValueError('Only a nudge accepts a block ID')
 
 
+def _heading(q):
+    """Where a cube faces once it lies flat. Its four sides look the same."""
+    x, y, z, w = q
+    turn = math.remainder(math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)), math.pi/2)
+    return (0., 0., math.sin(turn/2), math.cos(turn/2))
+
+
 @dataclass
 class _Cube:
     id: int
     color: str
     p: list
-    held: bool = False
+    q: tuple = (0., 0., 0., 1.)  # orientation, x y z w
+    grip: list | None = None  # centre in the jaws' frame while held
     slot: int | None = None
     broken: float | None = None  # seconds since it shattered
     velocity: list = field(default_factory=lambda: [0., 0., 0.])
 
+    @property
+    def held(self):
+        return self.grip is not None
+
     def sample(self):
-        return dict(id=self.id, color=self.color, p=self.p[:], held=self.held, slot=self.slot,
+        return dict(id=self.id, color=self.color, p=self.p[:], q=list(self.q), held=self.held,
+                    grip=self.grip, slot=self.slot,
                     broken=None if self.broken is None else round(self.broken, 2))
 
     def resting(self):
@@ -89,7 +102,7 @@ class _Cube:
 class BlockWorld:
     def __init__(self, sequence, revision, rng=random):
         self.ack, self.revision, self.rng = sequence, revision, rng
-        self.error = self.last_gap = self.last_tool = self.offset = None
+        self.error = self.last_gap = self.last_tool = None
         self.miss_pending = self.chaos = False
         points = rng.sample(STOCK, len(COLORS))
         self.items = [_Cube(i, color, self._position(points[i]))
@@ -121,7 +134,7 @@ class BlockWorld:
         for center in self.rng.sample(STOCK, len(STOCK)):
             p = self._position(center)
             if all(math.dist(p[:2], other.p[:2]) > .045 for other in self.items):
-                cube.p = p
+                cube.p, cube.q = p, (0., 0., 0., 1.)
                 return
         self.error = 'No vacant stock position'
 
@@ -129,7 +142,8 @@ class BlockWorld:
         dt = clamp(dt, 0., .04)
         if not dt:
             return
-        tool, gap = tool_tip(joints), joints[-1]
+        wrist, gap = joint_frames(joints)[-1], joints[-1]
+        tool = grasp_point(wrist)
         for cube in self.items:
             if cube.broken is not None:
                 cube.broken = min(cube.broken+dt, 2.)
@@ -147,16 +161,19 @@ class BlockWorld:
                         self.miss_pending = False
                         break
                     held = cube
-                    # The parallel fingers centre along the closing axis Y.
-                    self.offset = [cube.p[0]-tool[0], 0., cube.p[2]-tool[2]]
-                    cube.held, cube.slot = True, None
+                    # The parallel fingers square the cube up and centre it
+                    # along their closing axis Y.
+                    x, y, z, w = wrist[1]
+                    along, _, up = transform(([0, 0, 0], (-x, -y, -z, w)),
+                                             [a-b for a, b in zip(cube.p, tool)])
+                    cube.grip, cube.slot = [along, 0., up], None
                     break
         if held is not None:
-            held.p = [t+d for t,d in zip(tool, self.offset)]
+            held.p, held.q = transform((tool, wrist[1]), held.grip), wrist[1]
             held.p[2] = max(SIZE/2, held.p[2])
             held.velocity = [clamp((a-b)/dt, -1., 1.) for a,b in zip(tool, self.last_tool)]
             if gap > SIZE+.006:
-                held.held = False
+                held.grip, held.q = None, _heading(held.q)
         for cube in intact:
             if not cube.held:
                 cube.free_step(dt, intact, released=cube is held)
@@ -167,7 +184,7 @@ class BlockWorld:
         struck = [c for c in self.items if c.broken is None and math.dist(tool[:2], c.p[:2]) < SMASH_REACH
                   and abs(tool[2]-c.p[2]) < SIZE]
         for cube in struck:
-            cube.broken, cube.held, cube.slot = 0., False, None
+            cube.broken, cube.grip, cube.slot = 0., None, None
         if struck:
             for cube in self.items:
                 if cube.broken is None and cube.resting():

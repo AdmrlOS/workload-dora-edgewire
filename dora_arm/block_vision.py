@@ -19,6 +19,10 @@ def _unit(v):
     return v / np.linalg.norm(v)
 
 
+def _axes(quat):
+    return np.array([transform(([0, 0, 0], quat), v) for v in np.eye(3)]).T
+
+
 class _Camera:
     """Same pinhole model and mount frames as the WebGL optical views."""
     def __init__(self, name, wrist):
@@ -90,7 +94,7 @@ class _Renderer:
                 self.box(np.add(a, b) / 2, (.032, .032, math.dist(a, b)),
                          (138, 154, 170), axes)
         wrist = frames[-1]
-        axes = np.array([transform(([0, 0, 0], wrist[1]), v) for v in np.eye(3)]).T
+        axes = _axes(wrist[1])
         self.box(transform(wrist, [-.0119, 0, -.041]), (.037, .061, .055), (181, 192, 199), axes)
         for side in (-1, 1):
             center = transform(wrist, [-.0119, side * (gap / 2 + .004), -.106])
@@ -108,7 +112,7 @@ def render_pair(q, blocks):
             scene.box([x, y, 0], (.042, .042, .002), (90, 109, 131))
             scene.box([x, y, .001], (.036, .036, .001), (56, 70, 87))
         for item in blocks["items"]:
-            scene.box(item["p"], [blocks["size"]] * 3, COLORS[item["color"]])
+            scene.box(item["p"], [blocks["size"]] * 3, COLORS[item["color"]], _axes(item["q"]))
         scene.arm(frames, q[7], name == "wrist")
         pair[name] = base64.b64encode(zlib.compress(scene.rgb.tobytes(), 1)).decode("ascii")
     return pair

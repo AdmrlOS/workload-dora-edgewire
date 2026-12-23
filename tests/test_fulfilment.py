@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from dora_arm import gem
-from dora_arm.blocks import BlockWorld, COLORS, SLOTS, SLOT_TOLERANCE
+from dora_arm.blocks import BlockWorld, COLORS, JITTER, SLOTS, SLOT_TOLERANCE, STOCK
 from dora_arm.control import ControlGate
-from dora_arm.fulfilment import RETRIES, _route, stock_layout, tray, tray_layout
-from dora_arm.model import ArmController, PERIOD
+from dora_arm.fulfilment import RETRIES, _route, plan, stock_layout, tray, tray_layout
+from dora_arm.model import ArmController, PERIOD, joint_frames
 from dora_arm.session import ControlSession
 from dora_arm.simulator_node import Simulator
 from dora_arm.telemetry import Store, TOPICS
@@ -142,6 +142,16 @@ class FulfilmentTests(unittest.IsolatedAsyncioTestCase):
         for cube in self.sim.blocks.items:
             if cube.slot is not None:
                 self.assertLess(math.dist(cube.p[:2], SLOTS[cube.slot]), .004)
+                self.assertLess(abs(2*math.atan2(cube.q[2], cube.q[3])), math.radians(2))
+
+    def test_jaws_stay_square_at_every_site(self):
+        for site in STOCK + SLOTS:
+            for dx, dy in ((-JITTER, JITTER), (JITTER, -JITTER)):
+                xy = [site[0]+dx, site[1]+dy]
+                for slot in range(len(SLOTS) + len(STOCK)):
+                    for goal in plan(xy, slot).values():
+                        x, y, z, w = joint_frames(goal)[-1][1]
+                        self.assertLess(math.hypot(x, y, z), 1e-5)
 
     async def test_miss_queued_late_in_the_last_approach_still_happens(self):
         ready = await self.start("one green")
