@@ -179,89 +179,51 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   p.render();
   assert(p.$('motor-buses').hidden && p.$('motors-prompt').hidden);
 
-  const j2={...unit,position:1181,offset:1040,torque:false};
-  const j4={...j2,id:2,position:3111,offset:0};
-  const arm={...managed,can:{...idle,connected:true},sts:{...hw.sts,units:[j2,j4]},recorded:{
-    1:{low:1976,high:4200,start:1976,end:4200,position:2221,offset:1040,rest:2190,block:''},
-    2:{low:2653,high:3355,start:2653,end:3355,position:3111,offset:0,rest:3101,block:''}}};
+  // One button copies the simulator. Motor setup stays folded away.
+  const arm={...managed,feedback_ms:1000,can:idle,sts:idle,mirror:{running:false,note:'',state:null}};
   p=panel(arm,true,viewer);
   await p.unlock();
-  const drive=id=>p.$('motor-buses').find(e=>e.id==='drive-'+id);
-  const s=drive(1),r=arm.recorded[1];
-  assert(!s.hidden&&!s.disabled);
-  assert.deepEqual([s.min,s.value,s.max],[1976,2221,4200]);
+  const start=p.$('mirror-start');
+  assert(p.$('motor-buses').hidden&&!start.disabled&&p.$('mirror-park').hidden);
   assert.equal(p.calls.length,1,'Opening the dashboard never moves the arm');
-  const pointer=()=>s.onpointerdown({clientX:10+1000*(s.value-s.min)/(s.max-s.min),preventDefault(){throw Error('handle rejected');}});
-  const aim=value=>{s.value=value;s.oninput();};
-  s.onpointerdown({clientX:900,preventDefault(){}});
-  aim(4200);p.render();
-  assert.equal(p.calls.length,1,'No track clicks');
-  pointer();
-  p.replies=[new Promise(resolve=>{finish=resolve;})];
-  aim(4096);
-  aim(4200);
-  assert.equal(p.calls.length,2,'Only one request in flight');
-  assert.deepEqual({...p.calls[1]},{op:'arm',action:'drive',bus:'sts',boot:'boot',client:viewer.socket.client,
-    session:'viewer',freshness_token:'challenge',id:1,target:4096,expected:1181,offset:1040,expected_torque:false,feedback_ms:1000});
-  finish();
-  await later(10);
-  p.render();
-  assert.equal(p.calls.length,2,'A stale sample cannot advance the slider');
-  arm.feedback_ms+=120;
-  j2.torque=true;j2.target=1203;j2.position=1186;r.position=2226;
-  p.render();
-  assert.equal(p.calls.length,3);
-  assert.equal(p.calls[2].target,4200);
-  assert.equal(p.calls[2].expected_torque,true);
-  assert(drive(2).disabled);
-  s.onpointerup();
-  await later(10);
-  arm.feedback_ms+=130;
-  p.render();
-  assert.equal(s.value,2226,'The released handle goes back to actual feedback');
-  assert.equal(p.calls.length,3,'No trajectory continues after release');
-  assert(!drive(2).disabled);
-  for(const [obj,key,bad] of [[p,'scene',false],[arm,'following',['sts:2']],[p.gem,'active',true],
-    [arm.sts,'stale',true],[arm.can,'connected',false],[r,'offset',0],[j2,'torque',false],[r,'block','Check J1']]){
-    pointer();
+  p.$('motor-manual').onclick();
+  assert(!p.$('motor-buses').hidden);
+  for(const [obj,key,bad] of [[p,'scene',false],[p.context,'owned',false],[arm.sts,'present',false]]){
     const before=obj[key];
-    obj[key]=bad;
-    p.render();
-    obj[key]=before;
-    arm.feedback_ms+=100;
-    p.render();
-    aim(3000);
-    p.render();
-    assert.equal(p.calls.length,3,key+' cancels drive');
+    obj[key]=bad;p.render();
+    assert(start.disabled,key+' blocks the mirror');
+    obj[key]=before;p.render();
   }
-  pointer();
-  p.replies=['Another GEM request is in progress.'];
-  aim(2400);
-  await later(100);
-  arm.feedback_ms+=100;p.render();
-  assert.equal(p.calls.length,4,'No retry on failure');
-  pointer();
-  p.context.session='new';p.render();
-  aim(2500);
-  assert.equal(p.calls.length,4,'No gesture survives a session change');
+  p.confirmed=false;start.onclick();
+  await later(10);
+  assert.equal(p.calls.length,1,'Starting must be confirmed');
+  p.confirmed=true;start.onclick();
+  arm.feedback_ms=1100;
+  await later(50);
+  assert.deepEqual({...p.calls[1]},{op:'arm',action:'mirror',bus:null,boot:'boot',client:viewer.socket.client,
+    session:'viewer',freshness_token:'challenge',feedback_ms:1100});
+  arm.mirror={running:true,note:'',state:{phase:'mirroring',note:'',blocked:true}};
+  p.gem.active=true;p.context.owned=false;p.render();
+  assert(p.$('motor-buses').hidden&&!p.$('mirror-park').hidden,'Motors cannot be set up while mirroring');
+  assert.equal(start.textContent,'Stop');
+  assert(!start.disabled,'Stop works during a task');
+  assert.match(p.$('mirror-status').textContent,/clear of the post/);
+  start.onclick();
+  await later(5);
+  assert.equal(p.calls.length,2,'Stop uses the live channel');
+  assert.deepEqual({...p.stops[0]},{type:'gem_stop',run_id:'arm'});
+  arm.mirror.state.phase='holding';
+  p.scene=false;p.render();
+  assert.equal(start.textContent,'Resume');
+  p.$('mirror-park').onclick();
+  await later(5);
+  assert.equal(p.calls.at(-1).action,'park','The arm can park without the camera');
 
-  for (const owner of [false, true]) {
-    p = panel(hw, owner);
-    await p.unlock();
-    assert.equal(p.$('follow-start').disabled, !owner);
-    if (!owner) continue;
-    p.$('follow-travel').value = '5';
-    p.$('follow-start').onclick();
-    hw.feedback_ms = 1100;
-    await later(50);
-    assert.deepEqual(p.calls.map(c => c.action), ['unlock', 'follow']);
-    assert.equal(p.calls[1].feedback_ms, 1100, 'Follow waits for a fresh state after confirmation');
-    assert.equal(p.calls[1].reverse.length, 0, 'Physical direction comes only from teaching');
-    p.drag(2100);
-    await later(10);
-    assert.equal(p.calls[2].feedback_ms, 1100);
-    assert.equal(p.calls[2].speed, 5, 'Hardware manual speed starts at the cap');
-  }
+  p = panel(hw);
+  await p.unlock();
+  p.drag(2100);
+  await later(10);
+  assert.equal(p.calls[1].speed, 5, 'Hardware manual speed starts at the cap');
 
   const servo = {...unit, torque: false, limits: {negative:null, positive:null, ready:false}};
   hw.sts.units = [servo];
@@ -271,7 +233,7 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   await p.unlock();
   const negative = p.button('Mark negative'), positive = p.button('Mark positive');
   assert(!negative.disabled && !positive.disabled, 'Teaching requires no camera or motor activation');
-  assert(p.slider().disabled && p.$('follow-start').disabled);
+  assert(p.slider().disabled);
   p.confirmed = false;
   negative.onclick();
   assert.equal(p.calls.length, 1, 'A mark must be confirmed');
@@ -297,30 +259,14 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   servo.moving = false;
   servo.limits = limits;
   p.render();
-  assert(p.slider().disabled && p.$('follow-start').disabled, 'Missing scene blocks motion even with limits');
+  assert(p.slider().disabled, 'Missing scene blocks motion even with limits');
   p.button('Clear limits').onclick();
   hw.feedback_ms = 1400;
   await later(40);
   assert.equal(p.calls.at(-1).action, 'clear_limits');
   p.scene = true;
   p.render();
-  assert(!p.slider().disabled && !p.$('follow-start').disabled);
-  hw.sts.units.push({...unit,id:2});
-  p.render();
-  assert(p.$('follow-start').disabled,'All connected servos need limits');
-  hw.sts.units.pop();
-  p.gem.active = true;
-  p.render();
-  assert(p.$('follow-start').disabled,'A simulator task blocks following');
-  p.gem.active = false;
-  hw.following = ['sts:1'];
-  p.scene = false;
-  p.render();
-  await later(25);
-  assert.equal(p.calls.at(-1).action, 'unfollow');
-  assert.equal(p.stops[0].type, 'gem_stop');
-  assert.equal(p.stops[0].run_id, 'arm');
-
+  assert(!p.slider().disabled);
   const motor = {...unit, id: 1, name: 'Shoulder pitch', model: 'GIM6010-8', turns: 1.3,
     position: 0, torque: false, low: -100, high: 300, limits: {ready:false}};
   const shoulder = {demo: false, feedback_ms: 1000, sts: idle,
@@ -383,17 +329,13 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   motor.count_in_cpr = 0;
   p.render();
   assert.match(info.textContent, /Direct count 0 ticks · Count in CPR 0/);
-  motor.direct_deg = 45.01;
-  p.render();
-  assert.equal(actual.textContent, '45.01° from original rest');
   assert(p.slider().disabled && p.button('Hold here').disabled);
-  delete motor.direct_deg;
   motor.shadow_count = -123;
   motor.count_in_cpr = 42;
   shoulder.can.active = motor.torque = shoulder.can.can_idle = true;
   p.render();
   assert.match(info.textContent, /Direct count -123 ticks · Count in CPR 42/);
-  assert(p.slider().disabled && p.$('follow-start').disabled);
+  assert(p.slider().disabled);
   assert(!p.button('Release torque').disabled);
   p.button('Release torque').onclick();
   await later(20);

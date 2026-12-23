@@ -69,7 +69,7 @@ async def read_graph(node, store, web_feedback, udp_feedback, captures, takes, s
         udp_feedback.set()
 
 
-async def send_commands(node, gate, changed, captures):
+async def send_commands(node, store, gate, changed, captures):
     last_sent = None
     while True:
         await changed.wait()
@@ -80,7 +80,8 @@ async def send_commands(node, gate, changed, captures):
         key = (command["session_id"], command["sequence"])
         if key != last_sent:
             if not captures.blocks_motion:
-                publish(node, "command", command)
+                mirror = (store.gem.get("arm") or {}).get("mirror") or {}
+                publish(node, "command", dict(command, paced=bool(mirror.get("running"))))
             last_sent = key
 
 
@@ -137,7 +138,7 @@ async def serve():
         await loop.create_datagram_endpoint(lambda: udp, local_addr=(host, int(os.environ.get("DATAGRAM_PORT", 8081))))
         jobs = [asyncio.create_task(job) for job in (
             read_graph(node, store, web_feedback, udp_feedback, captures, takes, stopped),
-            send_commands(node, gate, changed, captures), udp.publish_states(), udp.publish_feedback(udp_feedback),
+            send_commands(node, store, gate, changed, captures), udp.publish_states(), udp.publish_feedback(udp_feedback),
             record(store, directory), stopped.wait())]
         print(json.dumps(dict(event="dora_arm_started", boot_id=store.boot_id, revision=store.revision)), flush=True)
         done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)

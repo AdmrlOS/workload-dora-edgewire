@@ -30,12 +30,9 @@ for(const [i,a] of axes.entries()){
     }
   }
 }
-const shifted={...arm,recorded:{1:{position:4200,offset:1040},3:{position:3921,offset:854}},
-  sts:{...sts,units:[{...sts.units[0],position:3160,offset:1040},sts.units[1],{...sts.units[2],position:3067,offset:854}]}};
-assert.deepEqual(read(shifted),[1136,104,3921,3101]);
-assert.equal(unwrap(map[1],1,read(shifted)[1],null),4200);
-shifted.recorded[1].position++;
-assert.equal(read(shifted)[1],null);
+const shifted={...arm,sts:{...sts,units:[{...sts.units[0],offset:1040},...sts.units.slice(1)]}};
+assert.deepEqual(read(shifted),[1136,null,3921,3101],'A shifted servo zero has no known pose');
+
 const before=defaults();
 assert.deepEqual(applySweep(map,[{deg:[0,0,null,0]},{deg:[-44.96,.8,null,5.55]}]),['J1','J4']);
 assert.deepEqual(map.slice(1,3),before.slice(1,3));

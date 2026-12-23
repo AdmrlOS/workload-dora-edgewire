@@ -46,6 +46,11 @@ class Store:
     def watched(self, session):
         return self.clock()-self.viewers.get(session, -math.inf) < 1
 
+    def latest(self, topic):
+        """The newest value and its sample time. Values are replaced, never changed."""
+        with self.lock:
+            return (self.values[topic], self.times[topic][-1]) if self.times[topic] else None
+
     def advance(self):
         with self.lock: self.sequence += 1
 

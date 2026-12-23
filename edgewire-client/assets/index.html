@@ -225,11 +225,11 @@
       <button class="primary" type="submit" id="motors-submit">Unlock</button>
     </form>
   </div>
-  <div id="motor-follow" class="motor-settings" hidden>
-    <button id="follow-start" type="button">Follow the simulator</button>
-    <label class="motor-limit">Travel <select id="follow-travel"><option value="5">±5°</option><option value="15">±15°</option><option value="30">±30°</option><option value="90">±90°</option></select></label>
-    <details><summary>Reverse a motor</summary><span id="follow-reverse"></span></details>
-    <span id="follow-status" role="status"></span>
+  <div id="motor-mirror" class="motor-settings" hidden>
+    <button id="mirror-start" class="primary" type="button">Mirror the simulator</button>
+    <button id="mirror-park" type="button" hidden>Park</button>
+    <span id="mirror-status" role="status"></span>
+    <button id="motor-manual" type="button">Motor setup</button>
   </div>
   <div id="motor-buses" hidden></div>
   <p id="motors-notice" class="note" role="alert" hidden></p>

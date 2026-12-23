@@ -3,7 +3,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/dora_arm'))
-from dora_arm.model import ArmController,ArmPlant,HOME,JOINTS,PERIOD,kinematics,validate_positions,tool_tip,inverse_kinematics
+from dora_arm.model import BENCH_PACE,ArmController,ArmPlant,HOME,JOINTS,PERIOD,kinematics,validate_positions,tool_tip,inverse_kinematics
 
 
 def command(sequence=1,**changes):
@@ -100,3 +100,30 @@ class ArmTests(unittest.TestCase):
             self.assertLessEqual(p.positions[0],target)
             now+=PERIOD
         self.assertLess(abs(p.positions[0]-target),.03)
+
+
+class PaceTests(unittest.TestCase):
+    def run_to(self, goal, paced):
+        control, plant, now, sequence, speeds = ArmController(), ArmPlant(), 1., 0, [[0.]*8]
+        while max(abs(a-b) for a, b in zip(plant.positions, goal)) > .004:
+            now, sequence = now+PERIOD, sequence+1
+            control.positions, control.feedback_at = plant.positions[:], now
+            control.accept(dict(session_id='a', sequence=sequence, positions=goal, enabled=True, stop=False,
+                                reset_stop=False, valid_until_monotonic_s=now+.3, paced=paced), now)
+            plant.step(control.servo(now), now)
+            speeds.append(plant.velocities)
+            self.assertLess(now, 5)
+        return speeds, now
+
+    def test_a_paced_arm_stays_within_what_the_bench_motors_can_do(self):
+        speeds, _ = self.run_to([HOME[0]-.5, HOME[1]-.4, .5, HOME[3]-.4, *HOME[4:]], True)
+        for i, (top, ramp) in enumerate(BENCH_PACE):
+            self.assertLessEqual(max(abs(v[i]) for v in speeds), top+1e-9)
+            for a, b in zip(speeds, speeds[1:]):
+                self.assertLessEqual(max(0, abs(b[i])-abs(a[i])), ramp*PERIOD+1e-6)
+
+    def test_the_simulator_keeps_its_own_speed_otherwise(self):
+        goal = [HOME[0]-.5, *HOME[1:]]
+        speeds, quick = self.run_to(goal, False)
+        self.assertAlmostEqual(max(abs(v[0]) for v in speeds), 2.2)
+        self.assertGreater(self.run_to(goal, True)[1], quick)

@@ -1,7 +1,7 @@
 """Operator access to the physical arm's motors, one child process per connected bus.
 
 Only requests from the dashboard's motor panel reach this module. The simulated
-arm moves the motors only while the operator has following switched on.
+arm moves the motors only while the operator has the mirror switched on.
 """
 import asyncio
 from collections import deque
@@ -14,20 +14,15 @@ from pathlib import Path
 import sys
 import time
 
-from .model import clamp, validate_positions
-from .recorded import Recorded, span, sts_block
 from .serial_port import find
-from .travel import DEMO_SERVO_JOINTS, HARDWARE_SPEED, SERVO_JOINTS
 
 TOKEN_FILE = '/admrl/secrets/gem-arm-token'
 CLAIM_SECONDS = 5
 NAMES = dict(can='CANable 2', sts='Waveshare servo adapter')
 DEFAULT_RATE = dict(can=500_000, sts=1_000_000)
-TRAVELS = (5, 15, 30, 90)
-FOLLOW = dict(can=dict(speed=30, acceleration=120), sts=dict(speed=30, acceleration=20))
-UNITS_PER_DEGREE = dict(can=10, sts=4096/360)
-FOLLOW_PERIOD = .1
 FEEDBACK_SECONDS = .5
+FEED_SECONDS = .01
+MIRROR_PROFILE = 'orin-hanging-v1'  # The arm that dora_arm/body.py was measured on.
 
 
 def read_token(path):
@@ -128,22 +123,17 @@ class Bus:
             return dict(self.state, units=units, message='CAN reader stalled.', stale=True)
         return dict(self.state, stale=True) if self.state.get('connected') else self.state
 
-    async def command(self, data, *, follow=None):
+    async def command(self, data):
         """Send one command and wait for its result. It is never queued or repeated."""
         if not self.process or self.connecting:
             raise ValueError('Connect the bus first.')
         if self.reply:
             raise ValueError('The bus is busy. Send a new command.')
-        if data.get('action') in ('move', 'hold', 'align', 'drive'):
+        if data.get('action') in ('move', 'hold'):
             self.require_fresh()
         self.seq += 1
         reply = self.reply = asyncio.get_running_loop().create_future()
         request = {k: data.get(k) for k in ('action', 'id', 'target', 'speed', 'acceleration', 'point')}
-        if data['action'] in ('drive', 'align'):
-            request.update(expected=data.get('expected'), expected_torque=data.get('expected_torque'),
-                           offset=data.get('offset'))
-        if follow is not None:
-            request['follow'] = follow
         try:
             self.process.stdin.write(json.dumps(dict(request, seq=self.seq, at=time.monotonic())).encode()+b'\n')
             async with asyncio.timeout(3):
@@ -168,121 +158,98 @@ class Bus:
             await asyncio.gather(reader, return_exceptions=True)
 
 
-class Follower:
-    """Repeat the simulated arm's motion on the motors, relative to where both started.
+class MirrorLink:
+    """The process that moves the motors in step with the simulated arm.
 
-    Each motor stays within the chosen travel of its starting pose. Any doubt
-    ends following. The motors then hold their last target.
+    source() returns the simulated joints in degrees, their speeds and when they
+    were sampled, or None while there is no pose to copy. The arm then waits.
+    watching() is false once the operator who started it has gone or lost control.
     """
-    def __init__(self, buses, frame, watching, travel, reverse):
-        self.buses, self.frame, self.watching, self.travel = buses, frame, watching, travel
-        self.stopping = False
-        start = validate_positions(frame().get('positions'))
-        self.motors = {}
-        if any(bus.connecting or bus.reply for bus in buses.values()):
-            raise ValueError('Wait for the previous motor command to finish.')
-        for bus, unit in self.units():
-            mapping = DEMO_SERVO_JOINTS if buses[bus].demo else SERVO_JOINTS
-            joint = 0 if bus == 'can' else mapping.get((unit['id'], unit['model']))
-            if joint is None and not buses[bus].demo:
-                raise ValueError('Unmapped servo on the bus. Check the joint IDs.')
-            if joint is None or bus == 'can' and not buses[bus].state.get('active'):
-                continue
-            buses[bus].require_fresh()
-            if unit['issue']:
-                raise ValueError(unit['issue'])
-            at, target, scale = unit['position'], unit['target'], UNITS_PER_DEGREE[bus]
-            if (unit['moving'] or abs(unit['speed']) >= 1 or
-                    target is not None and abs(target-at) > .5*scale):
-                raise ValueError(f'Wait for {unit["name"]} to settle before following.')
-            key = f'{bus}:{unit["id"]}'
-            speed = FOLLOW[bus]['speed']
-            sign = -1 if key in reverse else 1
-            if not buses[bus].demo:
-                limits = unit.get('limits')
-                if not limits or not limits['ready']:
-                    raise ValueError(f'Mark travel for {unit["name"]} first.')
-                sign = 1 if limits['positive'] > limits['negative'] else -1
-                speed = HARDWARE_SPEED
-            self.motors[key] = dict(bus=bus, id=unit['id'], joint=joint, sim=start[joint], start=at,
-                                    sent=at, torque=unit['torque'], sign=sign, speed=speed,
-                                    limit=int(travel*scale), step=int(speed*FOLLOW_PERIOD*scale))
-        if not self.motors:
-            raise ValueError('Connect a servo, or hold the shoulder, before following.')
+    def __init__(self, demo, source, watching):
+        self.demo, self.source, self.watching = demo, source, watching
+        self.process = self.tasks = None
+        self.state, self.note = None, ''
 
-    def units(self):
-        return [(name, unit) for name, bus in self.buses.items() for unit in bus.state['units']]
+    @property
+    def running(self):
+        return self.process is not None
 
-    def goal(self, motor, unit, positions):
-        moved = motor['sign']*math.degrees(positions[motor['joint']]-motor['sim'])
-        # Never leave a long move queued in a drive after Stop. Limit both the
-        # step between commands and the lead over measured position to one tick.
-        start, limit, step = motor['start'], motor['limit'], motor['step']
-        at, sent = unit['position'], motor['sent']
-        low = max(unit['low'], start-limit, at-step, sent-step)
-        high = min(unit['high'], start+limit, at+step, sent+step)
-        if low > high or abs(at-start) > limit:
-            raise ValueError(f'{unit["name"]} moved outside the follow limits.')
-        return clamp(start+round(moved*UNITS_PER_DEGREE[motor['bus']]), low, high)
-
-    def goals(self):
-        """Preflight every motor before sending any command, including after an await."""
-        if not self.watching():
-            raise ValueError('The dashboard disconnected or lost control.')
-        positions = validate_positions(self.frame().get('positions'))
-        units = {f'{name}:{u["id"]}': u for name, u in self.units()}
-        goals = {}
-        for key, motor in self.motors.items():
-            bus, unit = self.buses[motor['bus']], units.get(key)
-            if unit is None or motor['bus'] == 'can' and not bus.state['active']:
-                raise ValueError(bus.state['message'])
-            bus.require_fresh()
-            if unit['issue']:
-                raise ValueError(unit['issue'])
-            if not bus.demo and not unit.get('limits', {}).get('ready'):
-                raise ValueError('Motor outside marked travel. Check the joint.')
-            if motor['torque'] != unit['torque']:
-                raise ValueError(f'{unit["name"]} torque changed. Check the joint.')
-            goals[key] = self.goal(motor, unit, positions)
-        return goals
-
-    async def run(self):
-        """Return why following ended."""
+    async def start(self, paths):
+        ready = asyncio.get_running_loop().create_future()
+        self.note = ''
+        self.process = await asyncio.create_subprocess_exec(
+            sys.executable, '-m', 'dora_arm.mirror', *paths,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            env=dict(PYTHONPATH=str(Path(__file__).resolve().parents[1]), PYTHONDONTWRITEBYTECODE='1'))
+        self.tasks = asyncio.gather(self._read(self.process, ready), self._feed(self.process))
         try:
-            while not self.stopping:
-                goals = self.goals()
-                for key, motor in self.motors.items():
-                    bus, goal = self.buses[motor['bus']], goals[key]
-                    if abs(goal-motor['sent']) >= min(motor['step'], .5*UNITS_PER_DEGREE[motor['bus']]):
-                        await bus.command(dict(FOLLOW[motor['bus']], speed=motor['speed'], action='move', id=motor['id'], target=goal),
-                                          follow=dict(torque=motor['torque'], step=motor['step']))
-                        motor['sent'], motor['torque'] = goal, True
-                        if self.stopping:
-                            break
-                        goals = self.goals()
-                if not self.stopping:
-                    await asyncio.sleep(FOLLOW_PERIOD)
-            return 'Following stopped. Motors hold their last target.'
-        except ValueError as exc:
-            return f'Following ended. {exc}'
+            async with asyncio.timeout(8):
+                await asyncio.shield(ready)
+        except TimeoutError:
+            await self.close()
+            raise ValueError('The motors did not respond.') from None
+        if not self.running:
+            raise ValueError(self.note)
+
+    def tell(self, **message):
+        if self.process and not self.process.stdin.is_closing():
+            self.process.stdin.write(json.dumps(message, allow_nan=False).encode()+b'\n')
+
+    async def _feed(self, process):
+        sent = None
+        while self.process is process:
+            if self.state and self.state['phase'] in ('joining', 'mirroring') and not self.watching():
+                self.note = 'The dashboard disconnected or lost control. The arm is holding.'
+                self.tell(do='hold')
+            pose = self.source()
+            if pose and pose[2] != sent:
+                sent = pose[2]
+                self.tell(q=pose[0], v=pose[1], at=pose[2])
+            await asyncio.sleep(FEED_SECONDS)
+
+    async def _read(self, process, ready):
+        note = 'The mirror process stopped. Torque may remain on. Check the arm.'
+        try:
+            async for line in process.stdout:
+                message = json.loads(line)
+                self.state = message['state'] or self.state
+                if 'failed' in message:
+                    note = message['failed']
+                    continue
+                if self.state['phase'] == 'parked':
+                    note = 'Parked. Torque is off.'
+                if not ready.done():
+                    ready.set_result(None)
+        finally:
+            process.stdin.close()
+            await process.wait()
+            if self.process is process:
+                self.process, self.state, self.note = None, None, note
+            if not ready.done():
+                ready.set_result(None)
+
+    async def close(self):
+        """End the process. The arm comes to rest and keeps holding."""
+        if self.process:
+            self.process.stdin.close()
+            await asyncio.gather(self.tasks, return_exceptions=True)
 
 
 class Arm:
-    def __init__(self, state, frame, seen, *, has_realtime=False):
-        self.frame, self.seen = frame, seen
-        self.follower = self.following = None
-        self.note = ''
+    def __init__(self, state, source, seen, *, has_realtime=False):
+        self.seen, self.session = seen, None
         self.demo = bool(os.getenv('GEM_ARM_DEMO'))
         self.token = None if self.demo else read_token(os.getenv('GEM_ARM_TOKEN_FILE', TOKEN_FILE))
         # Opt in only for a private Admiral deployment with unpublished
         # ports. Keep the existing local token for device-side diagnostics.
         self.admiral = (has_realtime and not self.demo and os.getenv('GEM_ARM_ADMIRAL') == '1')
-        self.recorded = Recorded() if self.admiral and os.getenv('GEM_ARM_RECORDED') == 'orin-hanging-v1' else None
+        self.can_mirror = self.demo or self.admiral and os.getenv('GEM_ARM_RECORDED') == MIRROR_PROFILE
+        self.starting = asyncio.Lock()
+        self.mirror = MirrorLink(self.demo, source, lambda: self.seen(self.session))
         self.enabled = self.demo or self.admiral or bool(self.token)
         self.buses = {name: Bus(name, self.demo) for name in NAMES}
         self.owner, self.until = None, 0
         self.samples = deque(maxlen=24)
-        self.last_drive_ms = -1
         self.state = state
         self.publish()
 
@@ -292,10 +259,10 @@ class Arm:
         stamp = time.monotonic_ns() // 1_000_000
         self.samples.append(stamp)
         buses = {k: b.snapshot() for k, b in self.buses.items()}
-        if self.recorded:
-            buses['recorded'], buses['can'] = self.recorded.view(self.buses, buses['can'], buses['sts'])
-        self.state['arm'] = dict(demo=self.demo, admiral=self.admiral, note=self.note, feedback_ms=stamp,
-                                 following=sorted(self.follower.motors) if self.follower else None, **buses) if self.enabled else None
+        mirror = dict(running=self.mirror.running, note=self.mirror.note,
+                      state=self.mirror.state if self.mirror.running else None) if self.can_mirror else None
+        self.state['arm'] = dict(demo=self.demo, admiral=self.admiral, feedback_ms=stamp,
+                                 mirror=mirror, **buses) if self.enabled else None
 
     async def supervise(self):
         if not self.enabled:
@@ -308,11 +275,11 @@ class Arm:
                         await asyncio.to_thread(bus.look)
                     looked = time.monotonic()+2
                 self.publish()
-                if self.follower:
-                    self.until = time.monotonic()+CLAIM_SECONDS
-                await asyncio.sleep(.1 if any(b.process for b in self.buses.values()) else 1)
+                # Starting the mirror needs a recent sample, before any motor is connected.
+                busy = self.can_mirror or any(b.process for b in self.buses.values())
+                await asyncio.sleep(.1 if busy else 1)
         finally:
-            await self.unfollow()
+            await self.mirror.close()
             await asyncio.gather(*(b.disconnect() for b in self.buses.values()))
 
     def authorize(self, data, *, via_admiral=False):
@@ -332,88 +299,61 @@ class Arm:
         self.owner, self.until = client, now+CLAIM_SECONDS
 
     def halt(self):
-        """Stop sending targets at once. Also used by the live stop message."""
+        """Stop the arm where it is. Also used by the live stop message."""
         self.samples.clear()
-        if self.follower:
-            self.follower.stopping = True
+        self.mirror.tell(do='hold')
 
-    async def unfollow(self):
-        self.halt()
-        if self.following:
-            await self.following
-
-    def follow(self, data):
-        travel, reverse, session = data.get('travel'), data.get('reverse', []), data.get('session')
-        if type(travel) is not int or travel not in TRAVELS or not isinstance(reverse, list) or len(reverse) > 8:
-            raise ValueError('Choose a travel limit.')
+    async def start_mirror(self, session):
+        if not self.can_mirror:
+            raise ValueError('This arm has no measured joint map.')
         if not isinstance(session, str) or not self.seen(session):
             raise ValueError('Reconnect the dashboard and take simulator control first.')
-        if self.follower:
-            raise ValueError('The motors are already following.')
-        self.follower = Follower(self.buses, self.frame, lambda: self.seen(session), travel, reverse)
-        self.note = ''
-
-        async def run():
-            try:
-                self.note = await self.follower.run()
-            except Exception:
-                self.note = 'Following ended after an internal error.'
-                raise
-            finally:
-                self.follower = self.following = None
-                self.publish()
-        self.following = asyncio.create_task(run())
+        self.session = session
+        if self.mirror.running:
+            self.mirror.note = ''
+            self.mirror.tell(do='resume')
+            return
+        if any(bus.connecting or bus.reply for bus in self.buses.values()):
+            raise ValueError('Wait for the previous motor command to finish.')
+        paths = ['demo', 'demo']
+        if not self.demo:
+            found = [await asyncio.to_thread(find, name) for name in NAMES]
+            if any(len(ports) != 1 for ports in found):
+                raise ValueError('Connect one CANable 2 and one Waveshare servo adapter.')
+            paths = [ports[0] for ports in found]
+        for bus in self.buses.values():
+            await bus.disconnect('The mirror is using this bus.')
+        await self.mirror.start(paths)
 
     async def dispatch(self, data, *, via_admiral=False):
         self.authorize(data, via_admiral=via_admiral)
         name = data.get('bus')
         bus, action = self.buses.get(name) if isinstance(name, str) else None, data.get('action')
-        if not self.demo and action in ('follow', 'move', 'hold', 'align', 'drive', 'teach', 'clear_limits'):
+        if not self.demo and action in ('mirror', 'park', 'move', 'hold', 'teach', 'clear_limits'):
             stamp = data.get('feedback_ms')
             if (type(stamp) is not int or stamp not in self.samples or
                     not 0 <= time.monotonic_ns() // 1_000_000 - stamp < FEEDBACK_SECONDS*1000):
                 raise ValueError('Motor command expired. Wait for fresh feedback and try again.')
         if action == 'unlock':
             return dict(ok=True)
-        if action in ('follow', 'unfollow'):
-            await self.unfollow() if action == 'unfollow' else self.follow(data)
-            self.publish()
+        if action in ('mirror', 'pause', 'park'):
+            try:
+                if action == 'mirror':
+                    async with self.starting:
+                        await self.start_mirror(data.get('session'))
+                elif action == 'pause':
+                    self.halt()
+                else:
+                    self.mirror.tell(do='park')
+            finally:
+                self.publish()
             return dict(ok=True)
         if bus is None:
             raise ValueError('Unknown motor bus.')
-        if action in ('drive','align'):
-            if name != 'sts' or not self.recorded or not via_admiral:
-                raise ValueError('Live sliders require the configured Admiral arm.')
-            if self.follower:
-                raise ValueError('Stop following before using the live sliders.')
-            if stamp <= self.last_drive_ms:
-                raise ValueError('Motor command expired. Wait for a new reading.')
-            can, sts = self.buses['can'].snapshot(), bus.snapshot()
-            if any(b.reply or b.connecting for b in self.buses.values()):
-                raise ValueError('A motor command is still in progress.')
-            number = 1 if action == 'align' else data.get('id')
-            reason = self.recorded.check(self.buses, can, sts) or sts_block(sts['units'],number)
-            if reason:
-                raise ValueError(reason)
-            unit = next(u for u in sts['units'] if u['id'] == number)
-            limits = span(unit)
-            if action == 'align':
-                if data.get('id') is not None or any(u['moving'] or u['torque'] for u in sts['units']):
-                    raise ValueError('All three servos must be stationary with torque off.')
-            elif (type(data.get('target')) is not int or not limits['start'] <= data['target'] <= limits['end']
-                    or type(data.get('offset')) is not int or data['offset'] != limits['offset']
-                    or data.get('expected_torque') is not unit['torque']):
-                raise ValueError('Check the current travel, offset and torque state.')
-            self.last_drive_ms = stamp
-            self.samples.clear()
-        elif self.recorded:
-            self.recorded.reset()
         if action == 'read_counts' and (name != 'can' or self.demo):
             raise ValueError('Direct counts require the physical CAN bus.')
-        if self.follower:
-            if action not in ('release', 'idle', 'disconnect'):
-                raise ValueError('Stop following before moving a motor by hand.')
-            await self.unfollow()
+        if self.mirror.running:
+            raise ValueError('Park the arm before using a motor by hand.')
         try:
             if action == 'connect':
                 rate = data.get('rate', DEFAULT_RATE[name])

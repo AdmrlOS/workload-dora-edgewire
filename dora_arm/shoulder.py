@@ -370,8 +370,6 @@ class Shoulder:
                 if action == 'move':
                     if self.origin is None or not bounds[0] <= self.origin+data['target']/450 <= bounds[1]:
                         return 'Target outside marked travel.'
-                    if data.get('follow') and abs(data['target']-(self.feedback.turns-self.origin)*450) > data['follow']['step']+0.5:
-                        return 'Shoulder moved outside the follow step.'
             return (self._hold if action == 'hold' else self._move)(node, data.get('target'), speed, ramp, allowed)
         else:
             return 'Unknown CAN action.'

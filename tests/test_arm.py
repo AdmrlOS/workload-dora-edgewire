@@ -69,13 +69,6 @@ class ServoTests(unittest.TestCase):
         self.assertIsNone(self.bus.command('move', 1, dict(MOVE, target=1964), yes))
         self.assertEqual(self.wire.writes, [])
 
-    def test_follow_rechecks_torque_and_lead_at_the_servo(self):
-        for torque, target, reason in [(True, 1980, 'torque'), (False, 2000, 'step')]:
-            request = dict(MOVE, target=target, follow=dict(torque=torque, step=34))
-            with self.assertRaisesRegex(ArmError, reason):
-                self.bus.command('move', 1, request, yes)
-        self.assertEqual(self.wire.writes, [])
-
     def test_a_lost_acknowledgement_ends_the_session_without_a_retry(self):
         self.wire.deaf = True
         with self.assertRaisesRegex(ArmError, 'may have run'):
@@ -255,94 +248,15 @@ class BusSnapshotTests(unittest.TestCase):
                 bus.require_fresh()
 
 
-class FollowTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        servos = ServoBus(DemoServos())
-        servos.scan()
-        self.bus = arm.Bus('sts', True)
-        self.bus.updated = time.monotonic()
-        self.bus.state = dict(servos.snapshot(), connected=True, present=True)
-        self.bus.command = AsyncMock()
-        self.units = self.bus.state['units']
-        self.pose = [0.]*8
-
-    def follow(self, travel=5):
-        return arm.Follower({'sts': self.bus}, lambda: dict(positions=self.pose), yes, travel, [])
-
-    def test_twist_uses_upper_arm_on_hardware_and_forearm_in_demo(self):
-        for unit in self.units:
-            unit['limits'] = dict(ready=True, negative=1000, positive=3000)
-        for demo, joint, unused in ((False, 2, 4), (True, 4, 2)):
-            with self.subTest(demo=demo):
-                self.bus.demo = demo
-                self.pose[:] = [0.]*8
-                following = self.follow()
-                at = self.units[2]['position']
-                self.pose[unused] = .2
-                self.assertEqual(following.goals()['sts:3'], at)
-                self.pose[joint] = .2
-                self.assertGreater(following.goals()['sts:3'], at)
-                self.bus.command.assert_not_awaited()
-
-    def test_only_settled_motors_can_start_and_the_origin_is_measured(self):
-        first = self.units[0]
-        first['target'] = first['position']+6
-        with self.assertRaisesRegex(ValueError, 'settle'):
-            self.follow()
-        first.update(target=first['position']+5, moving=True)
-        with self.assertRaisesRegex(ValueError, 'settle'):
-            self.follow()
-        first['moving'] = False
-        following = self.follow()
-        self.assertEqual(following.motors['sts:1']['start'], first['position'])
-
-    def test_jump_cannot_leave_a_long_goal_or_exceed_selected_travel(self):
-        following = self.follow()
-        at = self.units[0]['position']
-        self.pose[1] = .5
-        goal = following.goals()['sts:1']
-        self.assertEqual(goal-at, 34)
-        following.motors['sts:1']['sent'] = goal
-        self.assertEqual(following.goals()['sts:1'], goal, 'A stalled servo cannot accumulate travel')
-        self.units[0]['position'] = goal
-        self.assertEqual(following.goals()['sts:1']-at, 56, 'Round 5° inward')
-
-    async def test_preflight_includes_later_motors_and_bad_simulator_data(self):
-        for reason in ('torque', 'feedback expired', 'finite', 'fault'):
-            with self.subTest(reason=reason):
-                self.setUp()
-                self.units[2]['torque'] = True
-                following = self.follow()
-                self.pose[1] = .5
-                if reason == 'torque':
-                    self.units[2]['torque'] = False
-                elif reason == 'feedback expired':
-                    self.bus.updated -= 1
-                elif reason == 'finite':
-                    self.pose[3] = float('nan')
-                else:
-                    self.units[2]['issue'] = 'fault'
-                self.assertIn(reason, await following.run())
-                self.bus.command.assert_not_awaited()
-
-    async def test_halt_mid_tick_does_not_send_to_the_remaining_motors(self):
-        following = self.follow(90)
-        self.pose[1] = self.pose[3] = self.pose[4] = .5
-        self.bus.command.side_effect = lambda *a, **kw: setattr(following, 'stopping', True)
-        self.assertIn('stopped', await following.run())
-        self.bus.command.assert_awaited_once()
-        self.assertEqual(self.bus.command.await_args.args[0]['target'], self.units[0]['position']+34)
-
-
 class AccessTests(unittest.IsolatedAsyncioTestCase):
     CLIENT = 'a'*32
     viewer = 'v'
-    pose = [0.]*8
+    pose = [0.]*4
 
     def make(self, **env):
         env = dict(dict(GEM_ARM_DEMO='', GEM_ARM_TOKEN_FILE='/nonexistent'), **env)
         with patch.dict(os.environ, env):
-            return arm.Arm({}, lambda: dict(positions=self.pose), lambda session: session == self.viewer)
+            return arm.Arm({}, lambda: (self.pose, [0.]*4, time.monotonic()), lambda session: session == self.viewer)
 
     async def ask(self, control, action, bus=None, client=CLIENT, **fields):
         return await control.dispatch(dict(op='arm', action=action, bus=bus, client=client, **fields))
@@ -385,7 +299,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, 'expired'):
                     await self.ask(control, 'move', 'sts', feedback_ms=invalid)
         with patch.object(arm.time, 'monotonic_ns', return_value=10_500_000_000):
-            for action in ('move', 'hold', 'follow'):
+            for action in ('move', 'hold', 'mirror', 'park'):
                 with self.assertRaisesRegex(ValueError, 'expired'):
                     await self.ask(control, action, 'sts', feedback_ms=stamp)
             with self.assertRaisesRegex(ValueError, 'Connect the bus'):
@@ -409,76 +323,81 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(process.returncode)
         self.assertFalse(control.state['arm']['sts']['connected'])
 
-    async def following(self, travel=15, **fields):
+    async def mirroring(self):
         control = self.make(GEM_ARM_DEMO='1')
-        self.addAsyncCleanup(control.buses['sts'].disconnect)
-        self.addAsyncCleanup(control.unfollow)
-        self.pose = [0.]*8
+        self.addAsyncCleanup(control.mirror.close)
+        self.viewer, self.pose = 'v', [20., -30., 45., 60.]
         await self.ask(control, 'connect', 'sts')
-        self.start = self.positions(control)
-        await self.ask(control, 'follow', travel=travel, session='v', **fields)
+        await self.ask(control, 'mirror', session='v')
         return control
 
-    def positions(self, control):
-        return [u['position'] for u in control.buses['sts'].state['units']]
+    async def reach(self, control, phase):
+        async with asyncio.timeout(5):
+            while control.mirror.state and control.mirror.state['phase'] != phase:
+                await asyncio.sleep(.02)
 
-    def moved(self, control):
-        return [round((b-a)*360/4096) for a, b in zip(self.start, self.positions(control))]
+    async def test_the_arm_copies_the_simulator_then_parks(self):
+        control = await self.mirroring()
+        self.assertFalse(control.buses['sts'].state['connected'], 'The mirror needs both buses')
+        await self.reach(control, 'mirroring')
+        await asyncio.sleep(.6)
+        for actual, wanted in zip(control.mirror.state['actual'], self.pose):
+            self.assertAlmostEqual(actual, wanted, delta=.5)
+        with self.assertRaisesRegex(ValueError, 'Park the arm'):
+            await self.ask(control, 'connect', 'sts')
+        await self.ask(control, 'park')
+        async with asyncio.timeout(8):
+            while control.mirror.running:
+                await asyncio.sleep(.05)
+        self.assertEqual(control.mirror.note, 'Parked. Torque is off.')
+        await self.ask(control, 'connect', 'sts')
+        await self.ask(control, 'disconnect', 'sts')
 
-    async def test_motors_follow_the_simulator_within_the_travel_limit(self):
-        control = await self.following(reverse=['sts:2'])
-        await asyncio.sleep(.2)
-        self.assertFalse(any(u['torque'] for u in control.buses['sts'].state['units']))
-        ten = math.radians(10)
-        self.pose = [0, ten, 0, ten, 1, 0, 0, 0]
-        await asyncio.sleep(.8)
-        self.assertEqual(self.moved(control), [10, -10, 15])
-        with self.assertRaisesRegex(ValueError, 'Stop following'):
-            await self.ask(control, 'move', 'sts', id=1, **MOVE)
-        await self.ask(control, 'unfollow')
-        self.pose = [0.]*8
-        await asyncio.sleep(.3)
-        self.assertEqual(self.moved(control), [10, -10, 15])
+    async def test_the_arm_holds_until_resumed_after_stop_or_a_lost_dashboard(self):
+        for stop in (lambda c: c.halt(), lambda c: setattr(self, 'viewer', None)):
+            control = await self.mirroring()
+            await self.reach(control, 'mirroring')
+            stop(control)
+            await self.reach(control, 'holding')
+            await asyncio.sleep(.4)
+            held = control.mirror.state['command']
+            self.pose = [40., -30., 45., 60.]
+            await asyncio.sleep(.3)
+            for a, b in zip(control.mirror.state['command'], held):
+                self.assertAlmostEqual(a, b, delta=.05)
+            self.viewer = 'v'
+            await self.ask(control, 'mirror', session='v')
+            await self.reach(control, 'mirroring')
+            await control.mirror.close()
 
-    async def test_following_ends_when_the_link_the_simulator_or_a_motor_is_lost(self):
-        def no_feedback():
-            raise ValueError('Simulator lost')
-        for reason, breaks in [
-                ('dashboard disconnected', lambda c: setattr(self, 'viewer', None)),
-                ('Simulator lost', lambda c: setattr(c.follower, 'frame', no_feedback)),
-                ('stopped', lambda c: c.buses['sts'].process.kill()),
-                ('Motors hold', lambda c: c.halt())]:
-            with self.subTest(reason=reason):
-                self.viewer = 'v'
-                control = await self.following()
-                breaks(control)
-                self.pose = [.5]*7+[0.]
-                async with asyncio.timeout(3):
-                    await control.following
-                self.assertIn(reason, control.note)
-                self.assertIsNone(control.state['arm']['following'])
-                if control.buses['sts'].process:
-                    self.assertEqual(self.moved(control), [0, 0, 0])
-
-    async def test_release_ends_following_first(self):
-        control = await self.following()
-        self.pose = [.1]*7+[0.]
-        await asyncio.sleep(.3)
-        await self.ask(control, 'release', 'sts', id=1)
-        self.pose = [.2]*7+[0.]
-        await asyncio.sleep(.3)
-        self.assertIsNone(control.follower)
-        self.assertFalse(control.buses['sts'].state['units'][0]['torque'])
-
-    async def test_following_refuses_bad_limits_and_no_motors(self):
+    async def test_the_mirror_can_start_at_any_moment(self):
         control = self.make(GEM_ARM_DEMO='1')
-        for travel in (0, 91, 15., True, None):
-            with self.assertRaisesRegex(ValueError, 'travel'):
-                await self.ask(control, 'follow', travel=travel, session='v')
+        loop = asyncio.create_task(control.supervise())
+        try:
+            for _ in range(8):
+                await asyncio.sleep(.1)
+                age = time.monotonic_ns()//1_000_000-control.state['arm']['feedback_ms']
+                self.assertLess(age, arm.FEEDBACK_SECONDS*1000/2)
+        finally:
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+
+    async def test_the_mirror_refuses_strangers_and_unmeasured_arms(self):
+        control = self.make(GEM_ARM_DEMO='1')
         with self.assertRaisesRegex(ValueError, 'Reconnect'):
-            await self.ask(control, 'follow', travel=5, session='other')
-        with self.assertRaisesRegex(ValueError, 'Connect a servo'):
-            await self.ask(control, 'follow', travel=5, session='v')
+            await self.ask(control, 'mirror', session='other')
+        control.can_mirror = False
+        with self.assertRaisesRegex(ValueError, 'joint map'):
+            await self.ask(control, 'mirror', session='v')
+        self.assertFalse(control.mirror.running)
+
+    async def test_a_dead_mirror_is_reported_and_never_restarted(self):
+        control = await self.mirroring()
+        control.mirror.process.kill()
+        async with asyncio.timeout(3):
+            while control.mirror.running:
+                await asyncio.sleep(.02)
+        self.assertIn('Torque may remain on', control.mirror.note)
 
     async def test_only_a_live_session_counts_as_watching(self):
         now = [10.]

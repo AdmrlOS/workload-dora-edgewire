@@ -31,15 +31,8 @@
       if(!u||u.issue)return null;
       if(i){
         if(!Number.isInteger(u.position)||u.position<0||u.position>=4096)return null;
-        // Bring temporary servo coordinates back into the original sweep.
-        // The worker publishes the verified offset and continuous position.
-        const range=arm.recorded?.[id];
-        if(range&&u.offset!==0){
-          if(!Number.isInteger(range.position)||range.offset!==u.offset||
-             wrap(range.position-u.offset)!==u.position)return null;
-          return wrap(range.position);
-        }
-        return u.position;
+        // A shifted servo zero no longer matches the recorded sweep.
+        return u.offset?null:u.position;
       }
       return bus.reading_counts&&Number.isSafeInteger(u.shadow_count)&&Number.isInteger(u.count_in_cpr)
         &&u.count_in_cpr>=0&&u.count_in_cpr<16384?u.shadow_count:null;
@@ -74,8 +67,10 @@
     module.exports={axes,defaults,valid,read,unwrap,angle,encoder,applySweep};
     return;
   }
-  const physicalMap=defaults();
-  const physical=()=>!!current?.gem?.arm?.recorded&&$('motors').dataset.drive!=='';
+  // While the arm mirrors the simulator its worker reports measured joints in
+  // the simulator's own degrees. Otherwise the panel is a calibration tool.
+  const mirrored=()=>current?.gem?.arm?.mirror?.state?.actual;
+  const physical=()=>!!mirrored();
   const panel=$('encoder-panel'),capture=$('encoder-capture'),summary=$('encoder-summary');
   let map=defaults(),key,stamp=null,received=-Infinity,preview=null,renderer,recording=false;
   let scrollPending=false;
@@ -148,7 +143,7 @@
     $('encoder-rows').append(root);
     return {root,value,slider,min,max,flip};
   });
-  function draw(q){
+  function draw(q,bases=axes.map(a=>a.base)){
     if(!visible||typeof armModel==='undefined'||!armModel||!current?.arm?.geometry||renderer===false)return;
     if(!renderer){
       try{
@@ -164,32 +159,32 @@
         return;
       }
     }
-    const radians=q.map((v,i)=>(axes[i].base+round(v??0))*Math.PI/180);
+    const radians=q.map((v,i)=>(bases[i]+round(v??0))*Math.PI/180);
     renderer.setState([...radians,0,0,0,.04],current.arm.geometry,null,{});
   }
   new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;if(visible)render();}).observe($('encoder-view').parentElement);
   function render(){
-    const live=physical(),arm=current?.gem?.arm;
+    const arm=current?.gem?.arm,live=mirrored();
     if(live){
-      if(recording)finish();
+      finish();
       preview=null;
+      show($('encoder-mode'),'Live encoders');
+      show($('encoder-status'),'Up to '+arm.mirror.state.error.toFixed(1)+'° behind');
+      $('encoder-help').hidden=true;
+      draw(live,[0,0,0,0]);
+      return;
     }
-    const q=live?raw.map((t,i)=>{
-      if(t===null)return null;
-      if(!i)return signature(arm)===11344?angle(physicalMap[i],i,t):null;
-      const m=physicalMap[i];
-      return angle(m,i,unwrap(m,i,t,null));
-    }):preview||degrees();
+    const q=preview||degrees();
     const missing=q.flatMap((v,i)=>v===null?['J'+(i+1)]:[]);
     show($('encoder-mode'),preview?'Preview':recording?'Recording':!missing.length?'Live encoders':missing.length===4?'Waiting':'Partial pose');
-    show($('encoder-status'),preview?'No motor output':live&&missing.length?'Waiting for '+missing.join(', '):!live&&!anchored?'Set rest after power change':
+    show($('encoder-status'),preview?'No motor output':!anchored?'Set rest after power change':
       missing.length?missing.join(', ')+' at rest in view':recording?samples.length+' samples':'4 joints');
     const help=$('encoder-help');
     help.hidden=!!preview||!missing.length;
-    if(!help.hidden)show(help,!live&&!anchored?'The J1 count reference changed. Use Set rest here with the arm hanging.':
+    if(!help.hidden)show(help,!anchored?'The J1 count reference changed. Use Set rest here with the arm hanging.':
       !arm?.sts.connected||!arm?.can.connected?'Open the motor controls below and connect the missing bus.':
       !arm.can.reading_counts?'J1 needs direct counts. Open the motor controls below and choose Read J1 counts.':
-      live?'Waiting for all four encoders.':'Waiting for fresh encoder data. Missing joints are shown in their resting pose.');
+      'Waiting for fresh encoder data. Missing joints are shown in their resting pose.');
     for(const [i,row] of rows.entries()){
       const v=q[i],count=preview?encoder(map[i],i,v):raw[i];
       show(row.value,(v==null?'—':round(v).toFixed(1)+'°')+'  ·  '+(count==null?'—':count)+' ticks');
@@ -203,9 +198,7 @@
     $('encoder-export').disabled=recording||!samples.length;
     capture.disabled=!recording&&(!!preview||!ticks.some(Number.isFinite));
     show(capture,recording?'Finish capture':'Capture ranges');
-    // Never draw missing joints as zeros on the live control surface.
-    $('encoder-view').style.visibility=live&&missing.length?'hidden':'';
-    if(!live||!missing.length)draw(q);
+    draw(q);
   }
   function finish(reason=''){
     if(!recording)return;
@@ -262,7 +255,9 @@
   }
   function update(){
     const arm=current?.gem?.arm;
-    panel.hidden=$('encoder-link').hidden=arm?.demo!==false;
+    $('encoder-link').hidden=arm?.demo!==false;
+    // The one-button view shows the arm only while there is a pose to show.
+    panel.hidden=arm?.demo!==false||$('motors').dataset.drive!==''&&!mirrored();
     if(panel.hidden){if(Number.isFinite(received))gap();return;}
     const scope='dora.encoders.v1.'+(datagramConfig?.device_id||'local')+'.'+boot;
     if(key!==scope){

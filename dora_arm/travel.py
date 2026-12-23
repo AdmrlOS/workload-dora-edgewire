@@ -1,4 +1,4 @@
-"""Physical travel taught from the motor, or bounded STS slider goals.
+"""Physical travel taught from the motor, for moving one joint by hand.
 
 Limits live in one bus worker. A reconnect, driver fault or loss of shoulder
 feedback invalidates them. They bound joint commands, not collisions between
@@ -8,8 +8,6 @@ import math
 
 # Simulator joint indices, zero based. Other servo models/IDs stay read-only.
 SERVO_JOINTS = {(1, 'STS3095'): 1, (2, 'STS3095'): 3, (3, 'STS3250'): 2}
-# The installed twist rotates the elbow with the upper arm. The demo models J5.
-DEMO_SERVO_JOINTS = {**SERVO_JOINTS, (3, 'STS3250'): 4}
 HARDWARE_SPEED = 5
 
 
@@ -61,74 +59,7 @@ class Travel:
             self._annotate(unit)
         return state
 
-    def _drive(self, number, data, allowed):
-        from .recorded import LEAD, WINDOWS, span, sts_block
-
-        if not self.sts or type(number) is not int or number not in WINDOWS:
-            return 'Choose a recorded STS joint.'
-        if self.points:
-            return 'Clear manual travel marks before using a recorded range.'
-        expected, target, offset = (data.get(k) for k in ('expected', 'target', 'offset'))
-        torque = data.get('expected_torque')
-        if any(type(v) is not int for v in (expected, target, offset)) or type(torque) is not bool:
-            return 'Check the slider target and live servo reading.'
-        self.driver.poll()
-        units = self.snapshot()['units']
-        if reason := sts_block(units, number):
-            return reason
-        unit = self.driver.units[number]
-        window = span(next(u for u in units if u['id'] == number))
-        if not window or offset != window['offset'] or not window['start'] <= target <= window['end']:
-            return 'Check the servo offset and stay on the current recorded interval.'
-        # Translate the whole interval on one branch. Never reduce a goal
-        # modulo 4096 or cross the physical servo's single-turn boundary.
-        shift = window['position']-unit.position
-        bounds = window['start']-shift, window['end']-shift
-        if (not bounds[0] <= expected <= bounds[1] or bool(unit.torque) is not torque
-                or abs(unit.position-expected) > LEAD
-                or not torque and (unit.position != expected or not unit.stationary)):
-            return 'Servo position, speed or torque changed. Wait for fresh feedback.'
-        for i, servo in self.driver.units.items():
-            if servo.torque and servo.goal != self.driver.targets.get(i):
-                return 'The active servo goal changed. Check the arm.'
-        delta = target-window['position']
-        if not delta:
-            return None
-        # Each fresh request advances only a short distance from feedback.
-        # A distant slider target is never queued on the servo.
-        goal = unit.position+max(-22, min(22, delta))
-        request = dict(target=goal, speed=HARDWARE_SPEED, acceleration=20, bounds=bounds)
-        return self.driver.command('move', number, request, allowed, drive=(expected, LEAD))
-
-    def _align(self, data, allowed):
-        from .recorded import OFFSETS, sts_block
-
-        if not self.sts or self.points or data.get('id') is not None:
-            return 'Full travel is only available for the recorded servo set.'
-        self.driver.poll()
-        units = self.snapshot()['units']
-        if reason := sts_block(units, 1):
-            return reason
-        expected=data.get('expected')
-        if (not isinstance(expected,list) or len(expected)!=3 or any(type(n) is not int for n in expected)
-                or any(s.torque or not s.stationary or s.position!=expected[i-1] or
-                       s.registers[:2]!=bytes([3,10]) or s.registers[8]!=1 or s.low or s.high!=4095
-                       for i,s in self.driver.units.items())):
-            return 'Check all three stationary servo readings with torque off.'
-        for u in units:
-            i = u['id']
-            if OFFSETS[i] and u['offset']==0:
-                error = self.driver.temporary_offset(self.driver.units[i], OFFSETS[i], allowed)
-                if error:
-                    return error
-        self.driver.message = 'Full recorded travel available.'
-        return None
-
     def command(self, action, number, data, allowed):
-        if action == 'align':
-            return self._align(data, allowed)
-        if action == 'drive':
-            return self._drive(number, data, allowed)
         if action not in ('move', 'hold', 'teach', 'clear_limits'):
             if action == 'select':
                 self.points.clear()

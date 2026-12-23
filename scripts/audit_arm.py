@@ -68,7 +68,8 @@ def recordings(folder):
             require(state['boot'] == boot and a['demo'] is False and
                     all(a[b]['connected'] is True for b in ('can', 'sts')),
                     'Workload identity or physical connection changed')
-            require(state['task'] is False and a['following'] is None, 'Active task or following')
+            require(state['task'] is False and a.get('following') is None and
+                    not (a.get('mirror') or {}).get('running'), 'Active task or mirror')
             ms = a['feedback_ms']
             require(type(ms) is int and ms >= 0 and int(row['feedback_ms']) == ms and
                     state['elapsed_s'] == float(row['elapsed_s']) and

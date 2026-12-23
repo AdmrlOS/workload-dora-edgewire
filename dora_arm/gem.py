@@ -75,18 +75,27 @@ class Skill:
         self.assistant = Assistant(self)
         self.voice = LocalVoice(self.state, self.trace)
         self.scene = None
-        self.arm = Arm(self.state, self.frame, self.follow_allowed, has_realtime=motor_viewer is not None)
+        self.arm = Arm(self.state, self.mirror_pose, self.mirror_allowed, has_realtime=motor_viewer is not None)
         store.gem = self.state
         store.stop_skill = self.stop
 
     def camera_ready(self):
         return self.scene is not None and self.scene.live()
 
-    def follow_allowed(self, session):
-        # Never hand the physical motors to another viewer or a task's
-        # independent simulator session, even if the first tab is still open.
-        return self.store.watched(session) and (self.arm.demo or (
-            self.gate.status(session)['owned'] and not self.state['active'] and self.camera_ready()))
+    def mirror_allowed(self, session):
+        # Never hand the physical motors to another viewer. A task holds control
+        # itself, and only its operator could have started it.
+        return self.store.watched(session) and (
+            self.state['active'] or not self.gate.status(session)['busy'])
+
+    def mirror_pose(self):
+        """The simulated joints for the physical arm, or None to make it wait."""
+        sample = self.store.latest('arm/feedback')
+        if (sample is None or time.monotonic()-sample[1] > .1 or sample[0].get('replayed')
+                or not self.arm.demo and not self.camera_ready()):
+            return None
+        f, at = sample
+        return ([math.degrees(v) for v in f['positions'][:4]], [math.degrees(v) for v in f['velocities'][:4]], at)
 
     def frame(self):
         s = self.store.snapshot()
@@ -276,18 +285,14 @@ class Skill:
             self.stop(data.get('id'))
             return dict(ok=True)
         if op == 'arm':
-            if not self.arm.demo and data.get('action') in ('hold', 'move', 'follow', 'align', 'drive'):
+            if not self.arm.demo and data.get('action') in ('hold', 'move', 'mirror'):
                 if not self.camera_ready():
                     raise ValueError('Wait for the live scene camera.')
-                if self.state['active'] or self.captures and self.captures.blocks_motion:
+                if data['action'] != 'mirror' and self.state['active'] or self.captures and self.captures.blocks_motion:
                     raise ValueError('Stop the simulator task or replay before moving hardware.')
-                if data['action'] == 'follow' and any(abs(v)>1e-5 for v in self.frame()['velocities']):
-                    raise ValueError('Wait for the simulator to stop before following.')
             via_admiral = (self.arm.admiral and from_agent and self.motor_viewer is not None
                            and self.motor_viewer(data))
             return await self.arm.dispatch(data, via_admiral=via_admiral)
-        if not self.arm.demo and self.arm.follower and op in ('start', 'pack', 'execute', 'resume', 'scene', 'plan'):
-            raise ValueError('Stop physical following before starting a simulator task.')
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
             return await self.assistant.dispatch(data)
         if op == 'transcribe':

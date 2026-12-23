@@ -26,7 +26,7 @@ def capture(path, ticks, powered=False):
             units = [dict(id=k, model=m, torque=powered and j==1, turns=0, position=pos,
                           moving=False, target=None, issue=None)
                      for j, ((k,m),pos) in enumerate(zip(audit.IDENTITIES, (0,v,2909,1893)))]
-            a = dict(demo=False, feedback_ms=stamp, following=None,
+            a = dict(demo=False, feedback_ms=stamp, mirror=None,
                      can=dict(connected=True, units=units[:1]), sts=dict(connected=True, units=units[:0:-1]))
             print(json.dumps(dict(boot='boot', task=False, arm=a, elapsed_s=i/10)), file=log)
     (path/'scene.mjpg').write_bytes(blob)

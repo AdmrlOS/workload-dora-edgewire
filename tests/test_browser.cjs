@@ -326,13 +326,11 @@ assert(element('demo-progress').hidden,'Clear old success when starting a new tr
 run('receiveFeedback({...latestFeedback,session_id:session,ball:{p:[.15,.025,.024],reset:'+homeReset.sequence+',randomized:false,held:false,placed:false}},performance.now());health();');
 assert(!element('scene-random').disabled,'Randomization is ready for the next trial');
 
-run('current.gem={arm:{following:["sts:1"],demo:true}};health()');
+run('current.gem={arm:{mirror:{running:true},demo:false}};health()');
 element('demo-toggle').onclick();
-assert(run('!!demo'),'Simulated motor tests can run the demo');
-run('current.gem.arm.demo=false;health()');
-assert(run('!demo')&&element('demo-toggle').disabled,'Physical following stops the scripted demo');
+assert(run('!!demo'),'The demo can drive the mirrored arm');
 element('demo-toggle').onclick();
-assert(run('!demo'),'A disabled demo cannot be restarted programmatically');
+assert(run('!demo'),'The demo stops on request');
 
 assert(run('!!benchView&&feeds.head.virtual&&feeds.wrist.virtual'),'Legacy devices keep the virtual pair');
 const withCamera=snapshot('browser-reconnected',5,706,true);

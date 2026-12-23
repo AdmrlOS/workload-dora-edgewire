@@ -1,9 +1,9 @@
 """No real ports or motor writes. Exercise physical-only guards on demo drivers."""
+import math
 import time
 import unittest
 from unittest.mock import Mock
 
-from dora_arm.arm import Bus, Follower
 from dora_arm.arm_demo import DemoDrive, DemoServos
 from dora_arm.control import ControlGate
 from dora_arm.gem import Skill
@@ -61,28 +61,6 @@ class ServoTravelTests(unittest.TestCase):
         self.assertTrue(self.move(1990))
         self.assertFalse(self.travel.points)
 
-    def test_hardware_follows_measured_sign_and_stops_at_taught_limits(self):
-        bus = Bus('sts', False)
-        pose = [0.]*8
-        def start():
-            bus.state, bus.updated = self.travel.snapshot(), time.monotonic()
-            return Follower({'sts':bus}, lambda: dict(positions=pose), allowed, 90, ['sts:2'])
-        with self.assertRaisesRegex(ValueError, 'Mark travel'):
-            start()
-        for n in (1,2,3):
-            self.mark('negative', 2000 if n==1 else 1900, n)
-            self.mark('positive', 1900 if n==1 else 2000, n)
-            self.wire.banks[n][56:58] = bytes(split(1902 if n==1 else 1950))
-        self.driver.poll()
-        follower = start()
-        pose[1] = pose[3] = .5
-        goals = follower.goals()
-        self.assertEqual(goals['sts:1'], 1900)
-        self.assertEqual(goals['sts:2'], 1955)
-        bus.state['units'][2]['limits']['ready'] = False
-        with self.assertRaisesRegex(ValueError, 'marked travel'):
-            follower.goals()
-
 
 class ShoulderTravelTests(unittest.TestCase):
     def test_idle_turns_bound_hold_and_relative_move_after_rezero(self):
@@ -124,24 +102,28 @@ class InterlockTests(unittest.IsolatedAsyncioTestCase):
         skill = Skill(store, gate, None, None)
         skill.arm.demo = False
         store.watch('viewer')
-        self.assertFalse(skill.follow_allowed('viewer'))
-        gate.claim('viewer')
-        self.assertFalse(skill.follow_allowed('viewer'))  # No camera at startup.
-        skill.state['scene_camera'] = True
+        self.assertTrue(skill.mirror_allowed('viewer'))
+        self.assertIsNone(skill.mirror_pose())
+        joints = dict(positions=[math.pi/2]+[0.]*7, velocities=[0.]*8)
+        def feed(age=0., **extra):
+            store.update('arm/feedback', dict(joints, **extra), time.monotonic()-age)
+        feed()
+        self.assertIsNone(skill.mirror_pose())  # No camera at startup.
         skill.scene = Mock()
         skill.scene.live.return_value = False
-        self.assertFalse(skill.follow_allowed('viewer'))
-        for action in ('move', 'hold', 'follow'):
+        for action in ('move', 'hold', 'mirror'):
             with self.assertRaisesRegex(ValueError, 'camera'):
                 await skill.dispatch(dict(op='arm', boot='boot', action=action))
         skill.scene.live.return_value = True
-        self.assertTrue(skill.follow_allowed('viewer'))
-        skill.state['active'] = True
-        self.assertFalse(skill.follow_allowed('viewer'))
-        skill.state['active'] = False
+        self.assertEqual(skill.mirror_pose()[0], [90, 0, 0, 0])
+        feed(replayed=True)
+        self.assertIsNone(skill.mirror_pose())
+        feed(age=.2)
+        self.assertIsNone(skill.mirror_pose())
         gate.claim('other', take_idle=True)
-        self.assertFalse(skill.follow_allowed('viewer'))
-        skill.arm.follower = Mock()
-        for op in ('start','pack','execute','resume','scene','plan'):
-            with self.assertRaisesRegex(ValueError, 'following'):
-                await skill.dispatch(dict(op=op, boot='boot'))
+        self.assertFalse(skill.mirror_allowed('viewer'))
+        skill.state['active'] = True  # The viewer's own task holds control.
+        self.assertTrue(skill.mirror_allowed('viewer'))
+        with self.assertRaisesRegex(ValueError, 'Stop the simulator task'):
+            await skill.dispatch(dict(op='arm', boot='boot', action='move'))
+        self.assertFalse(skill.mirror_allowed('gone'))

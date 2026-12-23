@@ -140,14 +140,14 @@ The camera entries in `GEOMETRY` contain estimated optical centres in metres, fo
 
 ## Control the physical motors
 
-The **Physical arm** panel supports four motors by hand, or lets them [follow manual simulator input](#follow-the-simulator). Physical moves require a fresh scene feed, authorized access and measured travel. The simulator is not a measured pose of this arm.
+The **Physical arm** panel makes the real arm [copy the simulated one](#mirror-the-simulator), or moves one motor at a time by hand under **Motor setup**. Physical moves require a fresh scene feed and authorized access.
 
 | Bus | USB adapter | Motors |
 | --- | --- | --- |
 | CAN, 500 kbit/s | CANable 2 with SLCAN firmware `b158aa7` | SteadyWin GIM6010-8 (GDS68-DE), shoulder pitch |
 | Feetech STS, 1,000,000 baud | Waveshare Bus Servo Adapter (A) | STS3095 ID 1 shoulder, STS3095 ID 2 forearm, STS3250 ID 3 forearm rotation |
 
-Motor control is off by default. On the staging Orin, **Live arm → Open motor controls** uses the active Admiral session. Opening the panel warms the reliable connection and sends no motor command. For this Orin, use the live sliders below. The separate manual teaching mode uses two marks per servo. The model sliders remain previews.
+Motor control is off by default. On the staging Orin, **Live arm → Open motor controls** uses the active Admiral session. Opening the panel warms the reliable connection and sends no motor command. Then choose **Mirror the simulator**. Moving one motor by hand needs two taught marks per joint.
 
 **Admiral deployments.** Set `GEM_ARM_ADMIRAL=1` only on a private, single-service bridge with unpublished ports and Admiral forwarding to workload loopback. This enables serial access and delegates motor access to operators permitted to use both the `arm` and `arm-realtime` services. The workload relies on the isolated network namespace as its trust boundary. Do not enable this mode on host networking or shared namespaces. Processes with access to both internal loopback sockets share that trust. Direct browser WebSocket sessions cannot substitute for a realtime peer.
 
@@ -170,7 +170,7 @@ Disconnect CAN to stop reading. The reader also stops if the drive leaves idle, 
 
 ### Live arm and encoder capture
 
-Choose **Live arm** in the viewer. When the recorded profile is active, choose **Open motor controls** for physical sliders. **Calibration and advanced controls** exposes the editable preview and recording tools. The scene camera and four-joint model share the current hardware session. No motor token is needed to view connected encoders. If CAN is idle with a zero estimate and direct counts have stopped, open the motor panel and choose **Read J1 counts**.
+Choose **Live arm** in the viewer. While the arm mirrors the simulator, the view shows its measured joints. **Motor setup** exposes the editable preview and recording tools. The scene camera and four-joint model share the current hardware session. No motor token is needed to view connected encoders. If CAN is idle with a zero estimate and direct counts have stopped, open the motor panel and choose **Read J1 counts**.
 
 - The hanging pose is displayed as four relative zeros. The initial map comes from a single manual sweep on the staging arm. In J1–J4 order the references are 1136, 2190, 3921 and 3101 ticks. The visual model adds approximate joint angles of 180°, 180°, 90° and 0° to align the printed housings. **Set rest here** redefines the reference on all joints.
 - J1 uses 16,384 ticks per motor revolution and 8 motor turns per output turn. Positive J1 counts appeared clockwise in the recorded camera view. The STS servos use 4096 ticks per turn. Between reports the viewer chooses the shorter rotation across zero. On initial connection it chooses the turn closest to the preview range midpoint. Counts after a gap do not establish the number of whole rotations.
@@ -178,21 +178,26 @@ Choose **Live arm** in the viewer. When the recorded profile is active, choose *
 - Edit **Min °**, **Max °** or **Reverse** to tune the preview. A drag on the model or a slider previews the corresponding encoder value. **Back to live** resumes mirroring. The map is stored per browser, device and workload boot. **Reset map** restores the measured example. After a power cycle check the reference and use **Set rest here** in the hanging pose.
 - These are observed ranges for visual comparison. They never drive a motor or change taught travel. The powered controls below have their own settings.
 
-### Control the physical arm with live sliders
+### Mirror the simulator
 
-On the staging Orin, `GEM_ARM_RECORDED=orin-hanging-v1` and Admiral access select the measured four-joint profile. Choose **Open motor controls**. The arm beside the camera follows the encoders, including J1 direct counts. The three handles below it command real STS servos. No marks are required. The 3D view keeps showing actual measurements while a handle is ahead of the arm.
+**Mirror the simulator** makes the four fitted joints copy J1–J4 of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. The forearm twist, wrist and gripper are not fitted yet, so the real tool tip does not match the simulated one. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
 
-| Joint | STS ID | Original rest | Recorded ticks, unwrapped | Angle from rest |
-|---|---|---|---|---|
-| J2 shoulder roll | 1 | 2190 | 1976–4200 | −18.8° to +176.7° |
-| J3 arm twist | 3 | 3921 | 1306–4499 | −229.8° to +50.8° |
-| J4 elbow | 2 | 3101 | 2653–3355 | −39.4° to +22.3° |
+1. Check that the space around the arm is clear and the power cutoff is in reach, then confirm. The arm holds its present pose, moves slowly to the simulated pose and then keeps pace with it.
+2. **Stop** brakes and holds. **Resume** joins the simulator again. The arm also stops and holds if the dashboard that started it closes or loses control. It waits, and then rejoins by itself, while the scene camera or the simulator feed is missing.
+3. **Park** lifts the arm clear of the post, lets it hang and only then releases torque.
 
-1. Confirm the arm, post and cables are clear in the direction of travel. The extremes came from different poses. Neither the camera nor the model detects contact. Watch the mechanism with the cutoff within reach.
-2. **Enable full travel** appears when J2 or J3 would cross the servo's single-turn boundary. With all joints supported, stationary and torque off, this optional action writes only the two fixed position offsets for this power session. It never writes a torque command, a goal or an EEPROM unlock. Other tools will see shifted raw readings. Recheck after a power cycle. Without this action, the live slider ends at the current single-turn boundary.
-3. Drag a handle and hold it at the desired position. The first movement can enable that servo. Each fresh dashboard report permits a new goal up to 22 ticks ahead, with a 5°/s command cap. Releasing the handle stops new requests. The servo can finish its last short move and holds torque. Switch joints once the previous joint settles. Support the arm before selecting **Release torque**.
+| Joint | Motor | Zero | Simulated range used |
+|---|---|---|---|
+| J1 shoulder pitch | CAN node 1 | −0.623 rotor turns | −45° to 150° |
+| J2 shoulder roll | STS ID 1 | 2190 ticks | −90° to 27° |
+| J3 arm twist | STS ID 3 | 2897 ticks | −90° to 90° |
+| J4 elbow | STS ID 2 | 3101 ticks | −85° to 115° |
 
-J2 and J3 cross zero in the original sweep. With the [Feetech STS position offsets and lock](https://ftservo.github.io/ftservo-wiki/reference/parameter/memory-sts/), 1040 and 854 ticks respectively move those spans to 936–3160 and 452–3645 in the servo registers. The worker checks offset and position readback before allowing motion. On a change to servo configuration, reconnect and check the readings. J1 needs an idle, stable reading near one of the two measured hanging poses. Its relative display uses (shadow count − 1136) × 360 / 131072. Zero drive estimates keep J1 motion locked.
+[`body.py`](dora_arm/body.py) holds this map, the limits and a capsule model of the links. [`mirror.py`](dora_arm/mirror.py) runs both buses in one 100 Hz loop. Every step keeps 12 mm between the links and the post, foot, motor housing and bench, including the distance needed to brake. The model does not know about cables, or about anything else placed near the arm.
+
+- While mirroring, the simulated arm accelerates only as fast as these motors can (`BENCH_PACE`). An order takes about a third longer. On 23 December 2026 a pick-and-place path at that pace tracked within 0.7–2.2° RMS per joint, 5.3° at worst, with a peak servo load of 80%. Without the pacing the elbow saturated and fell 30° behind.
+- The session ends, with the arm holding, if a joint stays 14° from its command, a servo stays above 85% load, or a servo reports a fault, 60 °C or less than 6 V three times in a row.
+- After a power cycle the shoulder drive reports exactly zero until its control loop has closed once. The worker closes it briefly on the present position to obtain the reading. One encoder turn is 45° at the joint, so start with the arm hanging straight down after a power cycle.
 
 ### Teach travel on the supported arm
 
@@ -205,27 +210,10 @@ J2 and J3 cross zero in the original sweep. With the [Feetech STS position offse
 
 - The dashboard echoes a recent feedback timestamp for movement and marking. Commands older than 500 ms are rejected. The worker also checks its own 180 ms send deadline. A failed move is never retried.
 - One operator holds motor access for five seconds after the last command. Serial workers are not connected automatically on restart.
-- **Disconnecting, closing the page or losing the link does not cancel a goal already sent or release torque.** Release is separate from Stop following. The software controls do not replace a hardware emergency stop.
+- **Disconnecting, closing the page or losing the link does not cancel a goal already sent or release torque.** Release is a separate action. **Park** releases torque only once the arm hangs. The software controls do not replace a hardware emergency stop.
 - Joint readings stay out of the rolling telemetry log and simulator recordings. Servo IDs cannot be changed here.
 
 `scripts/simulate.py` uses simulated motors and needs no physical camera or teaching.
-
-### Follow the simulator
-
-Only direct manual input from the controlling simulator session can drive physical following. The device rejects orders, scene changes, stunts, policy pickup and replay during hardware following. The dashboard also blocks the scripted demo. Switch following off before running those tasks.
-
-1. Teach every connected STS motor and any active shoulder. For the shoulder choose **Hold here**. Wait for both the simulator and motors to settle.
-2. Take simulator control. With the arm supported, select the smallest travel setting and review the **Follow the simulator** confirmation. Real motor direction comes from the two measured marks.
-3. The worker follows relative changes from the measured starting pose within the tighter of the chosen travel and marked endpoints. It limits the next goal to roughly half a degree ahead of measured travel. Four selected axes do not reproduce the simulator's seven-axis tool path.
-
-| Motor | Simulated joint to verify |
-| --- | --- |
-| Shoulder pitch (CAN) | 1, shoulder pitch |
-| Shoulder (ID 1, STS3095) | 2, shoulder roll |
-| Forearm (ID 2, STS3095) | 4, elbow |
-| Arm twist (ID 3, STS3250) | 3, rotation before the elbow |
-
-Following stops issuing goals when operator ownership, fresh camera capture, feedback or expected torque is lost. A motor can finish its last goal and hold. The mappings are based on the bench names and require physical verification.
 
 ## Run the container locally
 

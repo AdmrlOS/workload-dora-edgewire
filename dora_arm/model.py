@@ -42,6 +42,10 @@ GEOMETRY = dict(
     },
 )
 PERIOD = 0.005
+# What the four motors on the bench arm sustain, measured with the arm moving all
+# four at once on the 7.4 V servo supply: speed in rad/s and acceleration in rad/s².
+# The simulated arm keeps to this while the real one copies it.
+BENCH_PACE = [(2.1, 10.5), (2.1, 10.5), (2.3, 14.), (2.3, 14.)]
 JOINT_FLOOR, TIP_FLOOR = .045, .024
 
 
@@ -163,6 +167,7 @@ class ArmController:
         self.feedback_at = -math.inf
         self.command = None
         self.stop_latched = False
+        self.velocity, self.servo_at = [0.0]*len(JOINTS), math.inf
 
     def accept(self, command, now):
         validate_positions(command['positions'])
@@ -183,6 +188,16 @@ class ArmController:
         self.command = accepted
         return True
 
+    def _pace(self, wanted, now):
+        """Ramp the first four joints as the bench motors can, and brake in time."""
+        dt = clamp(now-self.servo_at, 0, .02)
+        for i, (speed, ramp) in enumerate(BENCH_PACE):
+            limit = speed
+            if wanted[i]:
+                error = abs(self.command['positions'][i]-self.positions[i])
+                limit = min(speed, math.sqrt(1.4*ramp*error))
+            wanted[i] = clamp(clamp(wanted[i], -limit, limit), self.velocity[i]-ramp*dt, self.velocity[i]+ramp*dt)
+
     def servo(self, now):
         cmd = self.command
         mode, velocity = 'holding', [0.0]*len(JOINTS)
@@ -198,12 +213,16 @@ class ArmController:
                 if abs(error) > (0.0005 if joint['unit'] == 'm' else 0.003):
                     velocity[i] = clamp(error*12.0, -joint['speed'], joint['speed'])
             mode = 'moving' if any(velocity) else 'at_target'
+        moving = any(velocity)
+        if cmd and cmd.get('paced') and mode in ('moving', 'at_target', 'holding', 'command_timeout'):
+            self._pace(velocity, now)
+        self.velocity, self.servo_at = velocity, now
         scene_ready = bool(cmd and not cmd['enabled'] and mode == 'holding'
                            and now < cmd['valid_until_monotonic_s'])
         reset_scene = scene_ready and bool(cmd.get('reset_scene'))
         block_action = cmd.get('block_action') if scene_ready else None
         deadline = now+0.12
-        if any(velocity) or reset_scene or block_action:
+        if moving or reset_scene or block_action:
             deadline = min(deadline, cmd['valid_until_monotonic_s'])
         return dict(session_id=cmd['session_id'] if cmd else '', sequence=cmd['sequence'] if cmd else 0,
                     block_action=block_action, block_id=cmd.get('block_id') if block_action else None,

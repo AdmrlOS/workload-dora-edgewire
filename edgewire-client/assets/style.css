@@ -460,16 +460,6 @@ body:has(.camera.expanded){overflow:hidden}
 /* Keep measured pose, scene and real controls in the same viewport. */
 #motors:is([data-drive="open"],[data-drive="locked"]) #encoder-panel>:not(.camera,#encoder-help){display:none}
 #motors[data-drive="open"] .motor-controls>.note{display:none}
-#motors[data-drive="open"] .motor-bus{padding:5px 0}
-#motors[data-drive="open"] .motor-joint{padding:7px 0}
-#motors[data-drive="open"] .motor-joint>.packing-head{gap:8px}
-#motors[data-drive="open"] .motor-actual{color:var(--blue);font:13px var(--mono)}
-#motors[data-drive="open"] .motor-joint small{color:var(--muted);display:block;font-size:12px}
-#motors[data-drive="open"] .motor-joint small.motor-issue{color:#a32a1c}
-#motors[data-drive="open"] .motor-joint>input{accent-color:var(--blue);cursor:ew-resize;height:27px;margin:1px 0}
-#motors[data-drive="open"] .motor-joint>input:disabled{cursor:default}
-#motors[data-drive="open"] #motor-buses button{font-size:12px;min-height:32px;padding:6px 10px}
-#motors[data-drive="open"] #motor-manual{margin-top:8px}
 @media(min-width:780px){
   #motors[data-drive="open"] .motor-layout:has(#motor-camera:not([hidden])){
     display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px
@@ -479,11 +469,6 @@ body:has(.camera.expanded){overflow:hidden}
   #motors[data-drive="open"] #encoder-panel>.camera{grid-column:1;align-self:start}
   #motors[data-drive="open"] #motor-camera{position:static;grid-area:1/2}
   #motors[data-drive="open"] .camera-frame{max-height:32dvh}
-  #motors[data-drive="open"] .motor-bus:last-of-type{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 24px}
-  #motors[data-drive="open"] .motor-bus:last-of-type>.packing-head{grid-column:1/-1}
-  #motors[data-drive="open"] .motor-bus:last-of-type>:last-child{display:contents}
-  #motors[data-drive="open"] .motor-bus:last-of-type .motor-actual{min-width:70px;white-space:nowrap}
-  #motors[data-drive="open"] .motor-bus:last-of-type .motor-joint .packing-head button{order:3;width:100%}
 }
 @media(max-width:779px){
   #motors[data-drive="open"] #motor-camera{position:sticky;top:var(--camera-top,80px)}

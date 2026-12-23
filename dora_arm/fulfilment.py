@@ -194,8 +194,6 @@ class Fulfilment:
         s = self.skill
         if data.get('boot') != s.store.boot_id:
             raise ValueError('Reconnect to the current simulator')
-        if not s.arm.demo and s.arm.follower:
-            raise ValueError('Stop physical following before starting a simulator task.')
         if s.state['active'] or s.lock.locked():
             raise ValueError('A GEM task is already running')
         f = s.frame()

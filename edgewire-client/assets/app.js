@@ -99,10 +99,6 @@ function leaveLiveMotion(){
 function simulationLive(now=performance.now()){
   return !recordingIsReplaying()&&freshSimulationFeedback(now);
 }
-function physicalFollowing(){
-  const arm=current?.gem?.arm;
-  return !!arm?.following&&!arm.demo;
-}
 function freshSimulationFeedback(now=performance.now()){
   return current?.runtime==='dora'&&current.arm.simulated===true&&current.healthy&&lastAt>0&&now-lastAt<feedbackTimeout&&!document.hidden;
 }
@@ -166,7 +162,6 @@ function updateTargets(){
   targets.forEach((v,i)=>{jointInputs[i].value=v;$('target-'+i).textContent='target '+(i===targets.length-1?format(v*1000,0)+' mm':format(v*180/Math.PI,0)+'°');});
 }
 function health(){
-  if(demo&&physicalFollowing())return endDemo('Scripted demo stopped while physical motors follow.');
   const elapsed=lastAt?performance.now()-lastAt:Infinity,live=elapsed<feedbackTimeout&&current?.runtime==='dora'&&current.healthy;
   const previousRecordingMode=recordingControls.state?.mode;
   recordingControls.update(current?.recording,freshSimulationFeedback(),session,token,boot);
@@ -205,7 +200,7 @@ function health(){
     ballReset=null;
     message('Ball reset not confirmed. Check the simulator before retrying.');
   }
-  $('demo-toggle').disabled=!demo&&(physicalFollowing()||!!blockScene||!!ballReset||!(ready&&physics&&latestFeedback?.ball&&current.arm.scene));
+  $('demo-toggle').disabled=!demo&&(!!blockScene||!!ballReset||!(ready&&physics&&latestFeedback?.ball&&current.arm.scene));
   $('demo-toggle').textContent=demo?'End demo':'Scripted demo';
   $('scene-random').hidden=!current?.arm?.capabilities?.random_ball;
   $('scene-reset').disabled=!!blockScene||!manual||!physics||!!ballReset;
@@ -611,7 +606,7 @@ function endDemo(text){
 }
 $('demo-toggle').onclick=()=>{
   if(demo){endDemo('');return;}
-  if(physicalFollowing()||ballReset||!owned||!simulationLive()||!latestFeedback?.ball||!current.arm.scene||latestFeedback.stop_latched)return;
+  if(ballReset||!owned||!simulationLive()||!latestFeedback?.ball||!current.arm.scene||latestFeedback.stop_latched)return;
   stopGesture();
   const ball=latestFeedback.ball;
   const useCurrent=ball.randomized&&!ball.held&&!ball.placed;
