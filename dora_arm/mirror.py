@@ -52,10 +52,13 @@ class Motors:
                     raise ArmError(f'{unit.name}: {unit.issue}')
                 if unit.registers[31:33] != b'\0\0':
                     raise ArmError('A servo has a temporary position offset. Power-cycle the servos.')
-            self.link = CANable(can, 500_000)
-            self._wake()
+            # J1 repeats every 45 degrees, so an arm turned over the top can
+            # look like one that hangs. Its servos tell the two apart.
             for i, servo in enumerate(SERVOS, 1):
                 self.actual[i] = from_servo(servo, self.bus.units[servo].position)
+                self._in_range(i)
+            self.link = CANable(can, 500_000)
+            self._wake()
         except ArmError:
             self.close()
             raise
@@ -111,8 +114,13 @@ class Motors:
         # only unambiguous with the arm hanging.
         if woken and abs(self.actual[0]) > 15:
             raise ArmError('After a power cycle the arm must hang straight down before it can start.')
-        if not LIMITS[0][0]-8 <= self.actual[0] <= LIMITS[0][1]+8:
-            raise ArmError('The shoulder is outside its working range. Let the arm hang and try again.')
+        self._in_range(0)
+
+    def _in_range(self, joint):
+        low, high = LIMITS[joint]
+        if not low-8 <= self.actual[joint] <= high+8:
+            raise ArmError(f'{NAMES[joint]} reads {self.actual[joint]:.0f}°, outside {low}° to {high}°. '
+                           'With torque off, turn the arm back by hand and let it hang.')
 
     def engage(self):
         """Hold every joint exactly where it is."""

@@ -178,6 +178,15 @@ class MotorTests(unittest.TestCase):
         self.assertEqual(self.drive.state, IDLE)
         self.assertTrue(self.drive.closed)
 
+    def test_an_arm_turned_over_the_top_is_refused_before_any_motor_is_powered(self):
+        # Seen on the bench: a hanging arm whose roll servo read -166 degrees.
+        drive = Drive()
+        with self.assertRaisesRegex(ArmError, 'J2 shoulder roll reads -166'):
+            self.connect(drive, Wire([0, -166.5, 49.8, 27.8]))
+        self.assertFalse(drive.awake)
+        with self.assertRaisesRegex(ArmError, 'J1 shoulder pitch reads'):
+            self.connect(Drive(to_turns(180), awake=True))
+
     def test_engaging_holds_the_measured_pose_and_goals_reach_every_joint(self):
         pose = [30, -40, 20, 70]
         motors = self.connect(Drive(to_turns(30), awake=True), Wire(pose))
