@@ -21,6 +21,9 @@ from .shoulder import CANable, CLOSED_LOOP, Feedback, IDLE, command, state_frame
 
 PERIOD = .01
 LAG = 0, .09, .06, .09, .07, .07, .07  # s. Each motor trails a moving goal by this much, so its goal leads by it.
+# s. The simulator and this loop tick at the same rate but not together, which jolted every
+# speed. Two such low-pass stages remove that and round off each start and stop.
+SMOOTH = .04
 STALE = .25          # s without a simulated pose before the arm stops and waits.
 SLOW = .5            # Speed factor while joining the simulator or parking.
 # deg between command and encoder, and consecutive samples of it, some 30 ms apart.
@@ -29,6 +32,9 @@ LOAD_TICKS = 20      # Consecutive samples above the joint's LOAD, in % of stall
 # The wrist gets half its torque, enough to move but not to break a caught cable.
 LOAD = 0, 85, 85, 85, 45, 45, 45
 WRIST, WRIST_TORQUE = (4, 5, 6), 500  # Per mille, in servo RAM
+# The upper arm twist came without a deadband. It hunted 0.35 degrees at 3 Hz around a still goal and
+# shook the whole arm. In encoder counts either side, like the shoulder and elbow. Lost at power-off.
+TWIST, DEADBAND = 3, 2
 # The jaws need most of their torque to keep pace. Once they stop short of their goal they
 # are holding something, for as long as it takes, and only squeeze it.
 GRIP_TORQUE, SQUEEZE_TORQUE, GRIP_SPEED = 700, 300, BENCH_PACE[-1][0]*1.1
@@ -182,6 +188,7 @@ class Motors:
         self.send(self.actual, STILL, self.gap)
         for servo in (*WRIST, GRIPPER):
             self._set(servo, 48, split(self.squeeze if servo == GRIPPER else WRIST_TORQUE))
+        self._set(TWIST, 26, [DEADBAND, DEADBAND])
         for servo in ALL:
             self._set(servo, 40, [1])
         self._limits(SHOULDER_AMPS, SHOULDER_SPEED)
@@ -319,6 +326,7 @@ class Mirror:
         self.phase, self.note = 'joining', ''
         self.rise = RISE(motors.actual)
         self.frame = self.frame_at = None
+        self.stages, self.smoothed_at = None, 0.
         self.stuck = 0
         self.route, self.over, self.strained = [], [0]*7, [0]*7
         self.error, self.target = 0., list(motors.actual)
@@ -348,10 +356,22 @@ class Mirror:
         self.stuck = self.stuck+1 if still else 0
         return self.stuck > 50
 
+    def _smooth(self, target, now):
+        """The simulated pose and its speed without their jitter, 2*SMOOTH seconds late."""
+        if self.stages is None:
+            self.stages = target[:], target[:]
+        else:
+            k = 1-math.exp(-(now-self.smoothed_at)/SMOOTH)
+            first = [a+k*(b-a) for a, b in zip(self.stages[0], target)]
+            self.stages = first, [a+k*(b-a) for a, b in zip(self.stages[1], first)]
+        self.smoothed_at = now
+        first, second = self.stages
+        return second, [(a-b)/SMOOTH for a, b in zip(first, second)]
+
     def _target(self, now):
         if self.phase in ('joining', 'mirroring'):
             if self.frame is None or now-self.frame_at > STALE:
-                self.phase, self.note = 'joining', 'Waiting for the simulator.'
+                self.phase, self.note, self.stages = 'joining', 'Waiting for the simulator.', None
                 return self.tracker._braking(self.tracker.velocity), STILL, SLOW
             self.note = ''
             if self.rise:
@@ -362,7 +382,7 @@ class Mirror:
                     return self.rise[0], STILL, SLOW
             pose, speeds = self.frame
             age = max(0, min(.05, now-self.frame_at))
-            target = [p+v*age for p, v in zip(pose, speeds)]
+            target, speeds = self._smooth([p+v*age for p, v in zip(pose, speeds)], now)
             if self.phase == 'joining':
                 goal = clip(target)
                 # A pose too close to the post is never reached. Stop beside it.

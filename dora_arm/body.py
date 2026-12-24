@@ -183,15 +183,18 @@ class Tracker:
         return [p+v*abs(v)/(2*a) for p, v, a in zip(self.pose, velocity, ACCELERATION)]
 
     def step(self, target, moving, dt, speed=1.):
-        """Advance dt seconds towards target, itself moving at the given deg/s."""
+        """Advance dt seconds towards target, itself moving at the given deg/s.
+
+        A lower speed also gathers and sheds it more gently. Braking for clearance keeps its full strength."""
         goal, wanted, slower = clip(target), [], []
         for i in range(len(goal)):
             error, top, a = goal[i]-self.pose[i], SPEED[i]*speed, ACCELERATION[i]
             # A target pinned at a limit is standing still.
             lead = clamp(moving[i], -top, top) if goal[i] == target[i] else 0
-            approach = math.copysign(min(self.gain*abs(error), math.sqrt(2*a*.6*abs(error))), error)
+            approach = math.copysign(min(self.gain*abs(error), math.sqrt(2*a*speed*.6*abs(error))), error)
             now = self.velocity[i]
-            wanted.append(clamp(clamp(lead+approach, -top, top), now-a*dt, now+a*dt))
+            down, up = (a if now > 0 else a*speed), (a if now < 0 else a*speed)
+            wanted.append(clamp(clamp(lead+approach, -top, top), now-down*dt, now+up*dt))
             slower.append(clamp(0, now-a*dt, now+a*dt))
         # An arm that starts inside the margin, say with its hand on the table, may only
         # open the gap. The slack lets it swing through its lowest point.

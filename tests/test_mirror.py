@@ -110,6 +110,37 @@ class MirrorTests(unittest.TestCase):
         for a, b in zip(self.motors.actual, HOME_DEG):
             self.assertAlmostEqual(a, b, delta=.5)
 
+    def test_a_simulator_out_of_step_with_the_loop_does_not_shake_the_arm(self):
+        # Seen on the bench: every third or so tick reused an old speed, and each one jolted the arm.
+        self.run_for(12, HOME_DEG)
+        start, rng, turns, before = self.now, random.Random(2), [0]*7, None
+        wave = lambda t: [h+d*(1-math.cos(1.5*t)) for h, d in zip(HOME_DEG, (-5, -5, 0, -15, 0, 0, 0))]
+        for i in range(400):
+            self.now += .01
+            if i % 3:
+                at = self.now-rng.uniform(.004, .014)
+                speeds = [(b-a)/.002 for a, b in zip(wave(at-start-.001), wave(at-start+.001))]
+                self.mirror.pose(wave(at-start), speeds, at, 0)
+            last = self.mirror.tracker.velocity[:]
+            self.mirror.step(.01, self.now)
+            gained = [b-a for a, b in zip(last, self.mirror.tracker.velocity)]
+            if before:
+                turns = [n+(a*b < 0 and min(abs(a), abs(b)) > .05) for n, a, b in zip(turns, before, gained)]
+            before = gained
+        self.assertEqual(self.mirror.phase, 'mirroring')
+        self.assertLess(max(turns), 12)
+
+    def test_it_starts_and_stops_gently_while_joining(self):
+        before, worst = [0.]*7, 0
+        for _ in range(1200):
+            self.run_for(.01, HOME_DEG)
+            now = self.mirror.tracker.velocity[:]
+            if self.mirror.phase == 'joining' and not self.mirror.tracker.blocked:
+                worst = max(worst, *((abs(b)-abs(a))/.01/top for a, b, top in zip(before, now, body.ACCELERATION)))
+            before = now
+        self.assertEqual(self.mirror.phase, 'mirroring')
+        self.assertLess(worst, mirror.SLOW+.01)
+
     def test_the_jaws_follow_the_simulator_and_keep_their_grip_while_held(self):
         self.run_for(12, HOME_DEG, .05)
         self.assertAlmostEqual(self.motors.gap, .05)
@@ -339,6 +370,11 @@ class MotorTests(unittest.TestCase):
         for a, b in zip(motors.actual, goal):
             self.assertAlmostEqual(a, b, delta=.1)
         self.assertAlmostEqual(motors.gap, .04, delta=.0002)
+
+    def test_the_upper_arm_twist_gets_a_deadband(self):
+        # Seen on the bench: without one it hunted around a still goal and shook the arm.
+        self.connect().engage()
+        self.assertEqual(list(self.wire.banks[mirror.TWIST][26:28]), [mirror.DEADBAND]*2)
 
     def test_the_jaws_move_with_more_torque_than_they_squeeze_with(self):
         motors = self.connect(Drive(awake=True))
