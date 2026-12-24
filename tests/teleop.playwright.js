@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // PYTHON=.venv/bin/python NODE_PATH=build/gem-camera/node_modules node tests/teleop.playwright.js
-// Set TELEOP_SCREENSHOT=manual.png to save manual.png and manual-measured.png.
+// TELEOP_SCREENSHOT=manual.png also saves the dialogs, released state and measured pose.
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
@@ -50,6 +50,48 @@ async function exercise(page, url) {
     const {dir,name,ext} = path.parse(process.env.TELEOP_SCREENSHOT);
     await page.screenshot({path:path.join(dir,name+suffix+ext)});
   };
+  const armResponse = action => page.waitForResponse(response=>{
+    if (!response.url().endsWith('/api/gem') || response.request().method()!=='POST') return false;
+    const data = response.request().postDataJSON();
+    return data.op==='arm' && data.action===action;
+  });
+  async function confirmPowerAction(button, action) {
+    const dialog = page.locator('#motor-confirm');
+    const yes = dialog.locator('#motor-accept');
+    const supported = dialog.locator('#motor-supported');
+    for (const cancel of [true,false]) {
+      await page.locator(button).click();
+      await dialog.waitFor();
+      if (action==='release_all') {
+        await supported.waitFor();
+        assert.equal(await supported.isChecked(),false,'Support confirmation was reused');
+        assert.ok(await yes.isDisabled(), 'Release allowed before support confirmation');
+        if (cancel) await screenshot('-release');
+        await supported.check();
+        assert.ok(await yes.isEnabled());
+      } else if (cancel) {
+        await screenshot('-park');
+      }
+      assert.ok(!actions.includes(action), action+' sent before approval');
+      if (cancel) {
+        await dialog.locator('button[value=""]').click();
+        await dialog.waitFor({state:'hidden'});
+        await delay(200);
+        assert.ok(!actions.includes(action), action+' sent after cancellation');
+        const state = await mirror();
+        assert.equal(state.running,false);
+        assert.equal(state.parked,action==='release_all');
+      } else {
+        const [reply] = await Promise.all([armResponse(action),yes.click()]);
+        const data = reply.request().postDataJSON();
+        assert.equal(data.confirmed,true);
+        if (action==='release_all') assert.equal(data.supported,true);
+        const body = await reply.json();
+        assert.ok(body.ok, action+' failed: '+body.error);
+        assert.equal(actions.filter(a=>a===action).length,1);
+      }
+    }
+  }
   try {
     await page.goto(url.href);
     await page.locator('#connection.live').waitFor({state:'attached'});
@@ -73,14 +115,53 @@ async function exercise(page, url) {
     await page.locator('#arm').click();
     assert.ok(!actions.includes('manual'), 'A click without a drag requested motion');
 
+    // Cold park must operate without first starting a manual drag or a mirror.
+    assert.equal((await mirror()).power_controls,true);
+    await confirmPowerAction('#manual-park','park');
+    await page.waitForFunction(()=>current.gem.arm.mirror.state?.phase==='parking');
+    const starting = (await mirror()).state.actual;
+    await page.waitForFunction(pose=>current.gem.arm.mirror.state?.actual.some(
+      (q,i)=>Math.abs(q-pose[i])>1), starting);
+    await page.waitForFunction(()=>current.gem.arm.mirror.parked, null, {timeout:30000});
+    assert.equal((await mirror()).running,false);
+    assert.equal(await page.locator('#manual-state').textContent(),'Parked');
+    await screenshot('-parked');
+    await confirmPowerAction('#manual-release','release_all');
+    await page.waitForFunction(()=>{
+      const m = current.gem.arm.mirror;
+      return m.release_locked && m.release_all?.ok;
+    });
+    const released = await mirror();
+    assert.equal(released.running,false);
+    assert.equal(released.parked,false);
+    assert.equal(released.release_all.can_idle,true);
+    assert.deepEqual(released.release_all.sts_off,[1,2,3,4,5,6,7]);
+    assert.deepEqual(released.release_all.errors,[]);
+    await page.locator('#manual-resume:enabled').waitFor();
+    assert.equal(await page.locator('#manual-state').textContent(),'Torque off');
+    await screenshot('-released');
+
+    // Input while released must not be replayed when the operator acknowledges.
+    await page.keyboard.press('d');
+    await delay(300);
+    assert.equal((await mirror()).release_locked,true);
+    const [resume] = await Promise.all([armResponse('resume_control'),page.locator('#manual-resume').click()]);
+    assert.equal(resume.request().postDataJSON().confirmed,true);
+    assert.equal((await resume.json()).ok,true);
+    await page.waitForFunction(()=>!current.gem.arm.mirror.release_locked);
+    await page.locator('#arm').click();
+    await delay(400);
+    assert.equal((await mirror()).running,false,'Acknowledgement powered the motors');
+    assert.ok(!sent.some(f=>f.enabled) && !actions.includes('manual') && !actions.includes('mirror'));
+    console.log('Cold park, verified release and motion-free acknowledgement passed.');
+
     async function drag(selector, dx, dy, stop=false) {
       const surface = page.locator(selector);
       await surface.scrollIntoViewIfNeeded();
       const box = await surface.boundingBox();
       const x = box.x+box.width/2, y = box.y+box.height/2;
       await page.mouse.move(x,y);
-      const started = page.waitForResponse(r=>r.url().endsWith('/api/gem') &&
-        r.request().postDataJSON().action==='manual');
+      const started = armResponse('manual');
       await page.mouse.down();
       await page.mouse.move(x+dx/4,y+dy/4);
       const accepted = await started;

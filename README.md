@@ -149,7 +149,7 @@ The measured Orin uses the [physical joint map](#mirror-the-simulator). In manua
 
 ## Control the physical motors
 
-Use **Teleoperate** for the measured arm. **Motor setup & parking** contains advanced controls and the separate parking procedure. Standalone installations retain the motor password.
+Use **Teleoperate** for the measured arm. **Park** and **Release torque** are in the Teleoperate toolbar. **Motor setup** contains advanced controls in the tasks workspace. Standalone installations retain the motor password.
 
 | Bus | USB adapter | Motors |
 | --- | --- | --- |
@@ -187,13 +187,26 @@ Disconnect CAN to stop reading. The reader also stops if the drive leaves idle, 
 - Edit **Min °**, **Max °** or **Reverse** to tune the preview. A drag on the model or a slider previews the corresponding encoder value. **Back to live** resumes mirroring. The map is stored per browser, device and workload boot. **Reset map** restores the measured example. After a power cycle check the reference and use **Set rest here** in the hanging pose.
 - These are observed ranges for visual comparison. They never drive a motor or change taught travel. The powered controls below have their own settings.
 
+### Stop, park or release torque
+
+| Teleoperate action | What happens |
+| --- | --- |
+| **Stop & hold** / Esc | Brakes manual motion, task mirroring or a park in progress. Torque stays on. The simulator has its own task stop. |
+| **Park** | After confirmation the device reads the current pose, closes the jaws, folds the arm and releases torque except at the elbow. This is a moving procedure. Check the whole path, remove any load and keep the cutoff in reach. |
+| **Release torque** | After physical support and empty jaws are confirmed, the device requests torque off on all seven STS servos, including the elbow and gripper, and idle on the shoulder. It works from a stationary hold, after parking or before a first drag. It does not move to a preset pose or cut electrical power. |
+| **Return to controls** | Acknowledges the release in this session without energising a motor. A fresh drag, held movement control or separately confirmed motion is required to engage again. |
+
+Keep the entire arm supported throughout release and afterwards. A folded elbow can unfold. **Torque off** reports successful readback from all seven servos and fresh shoulder idle heartbeats at the time of release. **Check torque** indicates that the device could not confirm every motor. Keep the mechanism supported and have the local operator inspect it. The release interlock survives a viewer reload during the same workload boot. After a workload restart, check the physical condition again. An idle worker alone tells you nothing about torque.
+
+The straight-down reference used during calibration is not an automatic parking target. On this bench the all-zero joint pose intersects the modelled table. Do not command that pose as a substitute for Park.
+
 ### Mirror the simulator
 
-**Mirror tasks on arm** (also **Mirror the simulator** under motor setup) makes the real arm copy J1–J7 and the gripper of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
+**Mirror tasks on arm** makes the real arm copy J1–J7 and the gripper of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
 
 1. Check that the space around the arm is clear and the power cutoff is in reach, then confirm. The arm holds its present pose, moves slowly to the simulated pose and then keeps pace with it.
-2. **Stop** brakes and holds. **Resume** joins the simulator again. The arm also stops and holds if the dashboard that started it closes or loses control. It waits, and then rejoins by itself, while the scene camera or the simulator feed is missing.
-3. **Park** lifts the arm, folds the elbow so that the arm balances in front of the post without touching anything and only then releases torque. The elbow keeps its torque, because it would unfold without it: hold the arm before you cut the servo supply. The jaws close first and let go of anything they hold when the torque goes off.
+2. **Stop & hold** brakes and holds. Confirm **Mirror tasks on arm** to rejoin the simulator. The arm also stops and holds if the dashboard that started it closes or loses control. It waits, and then rejoins by itself, while the scene camera or the simulator feed is missing.
+3. Select **Stop & hold** and return to **Teleoperate** before parking. **Park** lifts the arm, folds the elbow so that the arm balances in front of the post without touching anything and only then releases torque. The elbow keeps its torque, because it would unfold without it: hold the arm before you cut the servo supply. The jaws close first and let go of anything they hold when the torque goes off.
 
 | Joint | Motor | Zero | Simulated range used |
 |---|---|---|---|

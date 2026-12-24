@@ -24,6 +24,7 @@ DEFAULT_RATE = dict(can=500_000, sts=1_000_000)
 FEEDBACK_SECONDS = .5
 FEED_SECONDS = .01
 MIRROR_PROFILE = 'orin-hanging-v1'  # The arm that dora_arm/body.py was measured on.
+POWER_ACTIONS = ('park', 'release_all', 'resume_control')
 
 
 def read_token(path):
@@ -171,19 +172,23 @@ class MirrorLink:
         self.direct, self.manual_feed, self.exited = False, manual_feed, exited
         self.process = self.tasks = None
         self.state, self.note = None, ''
+        self.release_reply = None
 
     @property
     def running(self):
         return self.process is not None
 
-    async def start(self, paths):
-        ready = asyncio.get_running_loop().create_future()
+    async def _launch(self, paths, ready):
         self.note = ''
         self.process = await asyncio.create_subprocess_exec(
-            sys.executable, '-m', 'dora_arm.mirror', *paths, '--hold',
+            sys.executable, '-m', 'dora_arm.mirror', *paths, '--hold' if ready is not None else '--release',
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             env=dict(PYTHONPATH=str(Path(__file__).resolve().parents[1]), PYTHONDONTWRITEBYTECODE='1'))
         self.tasks = asyncio.gather(self._read(self.process, ready), self._feed(self.process))
+
+    async def start(self, paths):
+        ready = asyncio.get_running_loop().create_future()
+        await self._launch(paths, ready)
         try:
             async with asyncio.timeout(8):
                 await asyncio.shield(ready)
@@ -192,6 +197,27 @@ class MirrorLink:
             raise ValueError('The motors did not respond.') from None
         if not self.running:
             raise ValueError(self.note)
+
+    async def release_all(self, paths):
+        """A cold release must never start a normal torque-holding worker."""
+        self.release_reply = asyncio.get_running_loop().create_future()
+        try:
+            if paths is not None:
+                await self._launch(paths, None)
+            else:
+                self.tell(do='release_all')
+            async with asyncio.timeout(8):
+                result = await self.release_reply
+                if not self.running:
+                    await asyncio.shield(self.tasks)
+            if not result:
+                raise ValueError('No release acknowledgement. Keep the arm supported.')
+            return result
+        except TimeoutError:
+            # Do not start another worker or send a second command.
+            raise ValueError('No release acknowledgement. Keep the arm supported.') from None
+        finally:
+            self.release_reply = None
 
     def tell(self, **message):
         if self.process and not self.process.stdin.is_closing():
@@ -217,24 +243,35 @@ class MirrorLink:
 
     async def _read(self, process, ready):
         note = 'The mirror process stopped. Torque may remain on. Check the arm.'
+        parked, released = False, None
         try:
             async for line in process.stdout:
                 message = json.loads(line)
+                if 'release_all' in message:
+                    if message['state']['phase'] in ('released', 'release_incomplete'):
+                        # Wait for process exit before acknowledging bus handoff.
+                        released, note = message['release_all'], message['state']['note']
+                        continue
+                    if self.release_reply and not self.release_reply.done():
+                        self.release_reply.set_result(message['release_all'])
                 self.state = message['state'] or self.state
                 if 'failed' in message:
                     note = message['failed']
                     continue
                 if self.state['phase'] == 'parked':
+                    parked = True
                     note = 'Parked. Only the elbow is still powered, to hold itself up.'
-                if not ready.done():
+                if ready and not ready.done():
                     ready.set_result(None)
         finally:
             process.stdin.close()
             await process.wait()
             if self.process is process:
                 self.process, self.state, self.note = None, None, note
-                self.exited()
-            if not ready.done():
+                self.exited(parked and process.returncode == 0)
+                if self.release_reply and not self.release_reply.done():
+                    self.release_reply.set_result(released if process.returncode == 0 else None)
+            if ready and not ready.done():
                 ready.set_result(None)
 
     async def close(self):
@@ -245,7 +282,7 @@ class MirrorLink:
 
 
 class Arm:
-    def __init__(self, state, source, seen, *, has_realtime=False, gate=None, manual_check=None):
+    def __init__(self, state, source, seen, *, has_realtime=False, gate=None, manual_check=None, power_check=None):
         self.seen, self.session = seen, None
         self.demo = bool(os.getenv('GEM_ARM_DEMO'))
         self.token = None if self.demo else read_token(os.getenv('GEM_ARM_TOKEN_FILE', TOKEN_FILE))
@@ -259,8 +296,11 @@ class Arm:
         self.used_gestures = set()
         self.last_halt_ms = self.last_mirror_ms = -1
         self.stops = 0
+        self.power_check, self.power_action = power_check, None
+        self.parked = self.release_locked = False
+        self.release_result = None
         self.mirror = MirrorLink(self.demo, source, lambda: self.seen(self.session),
-                                 self._manual_feed, self._end_manual)
+                                 self._manual_feed, self._worker_exited)
         self.enabled = self.demo or self.admiral or bool(self.token)
         self.buses = {name: Bus(name, self.demo) for name in NAMES}
         self.owner, self.until = None, 0
@@ -277,6 +317,8 @@ class Arm:
         buses = {k: b.snapshot() for k, b in self.buses.items()}
         mirror = dict(running=self.mirror.running, note=self.mirror.note,
                       manual=self.manual_check is not None, gesture=self.gesture,
+                      power_controls=self.power_check is not None, power_action=self.power_action,
+                      parked=self.parked, release_locked=self.release_locked, release_all=self.release_result,
                       state=self.mirror.state if self.mirror.running else None) if self.can_mirror else None
         self.state['arm'] = dict(demo=self.demo, admiral=self.admiral, feedback_ms=stamp,
                                  mirror=mirror, **buses) if self.enabled else None
@@ -318,10 +360,22 @@ class Arm:
     def halt(self):
         """Stop the arm where it is. Also used by the live stop message."""
         self.stops += 1
-        self.last_halt_ms = time.monotonic_ns() // 1_000_000
-        self.samples.clear()
+        self._expire_commands()
+        if self.power_action == 'park':
+            self.power_action = None
         self._end_manual()
         self.mirror.tell(do='hold')
+
+    def _expire_commands(self):
+        self.last_halt_ms = time.monotonic_ns() // 1_000_000
+        self.samples.clear()
+
+    def _worker_exited(self, parked):
+        self._end_manual()
+        self.parked = parked
+        if self.power_action == 'park':
+            self.power_action = None
+            self._expire_commands()
 
     def _end_manual(self):
         if self.gesture:
@@ -332,11 +386,26 @@ class Arm:
 
     def _measured(self):
         state = self.mirror.state
-        if not state or not 0 <= time.monotonic()-state['sampled_ms']/1000 < MANUAL_TIMEOUT:
+        if (not state or type(state.get('sampled_ms')) is not int or
+                not 0 <= time.monotonic()-state['sampled_ms']/1000 < MANUAL_TIMEOUT):
             raise ValueError('Wait for fresh measured joint feedback.')
         return state
 
     def _manual_feed(self):
+        if self.power_action == 'park' and not self.starting.locked():
+            try:
+                self.power_check(self.session, 'park')
+                state = self._measured()
+                if state['phase'] == 'holding' and state['sampled_ms'] > self.park_started_ms + 100:
+                    raise ValueError('Park interrupted. The arm is holding.')
+                if state['phase'] == 'parking':
+                    self.mirror.tell(do='park_heartbeat', until=time.monotonic()+MANUAL_TIMEOUT)
+                self.until = time.monotonic()+CLAIM_SECONDS
+            except ValueError as exc:
+                # Latch the interruption. Restoring video cannot resume parking.
+                self.mirror.note = str(exc)
+                self.halt()
+            return
         if not self.gesture:
             return
         try:
@@ -435,7 +504,7 @@ class Arm:
         self.mirror.note = ''
         self.mirror.tell(do='resume')
 
-    async def _start_worker(self):
+    async def _worker_paths(self):
         stops = self.stops
         if any(bus.connecting or bus.reply for bus in self.buses.values()):
             raise ValueError('Wait for the previous motor command to finish.')
@@ -451,7 +520,80 @@ class Arm:
             await bus.disconnect('The mirror is using this bus.')
         if stops != self.stops:
             raise ValueError('Motor start interrupted.')
+        return paths
+
+    async def _start_worker(self):
+        paths = await self._worker_paths()
+        self.parked = False
         await self.mirror.start(paths)
+
+    def _require_holding(self):
+        state = self._measured()
+        if state['phase'] != 'holding' or state.get('gesture'):
+            raise ValueError('Stop and wait for the arm to hold first.')
+
+    async def _power(self, data):
+        action, session = data['action'], data.get('session')
+        if not self.can_mirror or not self.power_check:
+            raise ValueError('This arm has no measured joint map.')
+        if not isinstance(session, str) or data.get('confirmed') is not True:
+            raise ValueError('Confirm this operation in the dashboard.')
+        if action == 'release_all' and data.get('supported') is not True:
+            raise ValueError('Support the entire arm before releasing torque.')
+        if action == 'park' and self.parked:
+            raise ValueError('The arm is already parked.')
+        self.power_check(session, action)
+        if self.mirror.running:
+            self._require_holding()
+        if action == 'resume_control':
+            if not self.release_locked:
+                raise ValueError('The arm has not been released.')
+            # Acknowledge the operator only. No command or serial access.
+            self.release_locked, self.release_result = False, None
+            self.mirror.note = ''
+            self._expire_commands()
+            return dict(ok=True)
+
+        self.power_action = action
+        self.session = session
+        self.mirror.direct = True
+        self._expire_commands()
+        self.publish()
+        stops = self.stops
+        accepted = False
+        try:
+            if action == 'park':
+                if not self.mirror.running:
+                    await self._start_worker()
+                if stops != self.stops or self.owner != data['client']:
+                    raise ValueError('Park interrupted. Check the arm.')
+                self.power_check(session, action)
+                self._require_holding()
+                self.mirror.note = ''
+                self.park_started_ms = time.monotonic_ns()//1_000_000
+                self.mirror.tell(do='park', until=time.monotonic()+MANUAL_TIMEOUT)
+                accepted = True
+                return dict(ok=True)
+
+            # Keep the interlock on even if telemetry is lost, only some
+            # devices acknowledge release, or the caller disconnects.
+            self.release_locked, self.release_result, self.parked = True, None, False
+            paths = None if self.mirror.running else await self._worker_paths()
+            if (stops != self.stops or self.owner != data['client'] or
+                    time.monotonic_ns()//1_000_000 - data['feedback_ms'] >= FEEDBACK_SECONDS*1000):
+                raise ValueError('Release interrupted. Keep the arm supported.')
+            self.power_check(session, action)
+            result = await self.mirror.release_all(paths)
+            if result.get('ok') is True and (result.get('can_idle') is not True or
+                    result.get('sts_off') != list(range(1, 8)) or result.get('errors') != []):
+                raise ValueError('Incomplete release acknowledgement. Keep the arm supported.')
+            self.release_result = result
+            return dict(ok=result['ok'], release_all=result)
+        finally:
+            if not accepted:
+                self.power_action = None
+                self._expire_commands()
+            self.publish()
 
     async def dispatch(self, data, *, via_admiral=False):
         action = data.get('action')
@@ -464,16 +606,20 @@ class Arm:
         self.authorize(data, via_admiral=via_admiral)
         name = data.get('bus')
         bus = self.buses.get(name) if isinstance(name, str) else None
-        if action == 'manual' or not self.demo and action in ('mirror', 'park', 'move', 'hold', 'teach', 'clear_limits'):
+        legacy_demo_park = self.demo and self.power_check is None and action == 'park'
+        if (action == 'manual' or action in POWER_ACTIONS and not legacy_demo_park
+                or not self.demo and action in ('mirror', 'move', 'hold', 'teach', 'clear_limits')):
             stamp = data.get('feedback_ms')
             if (type(stamp) is not int or stamp not in self.samples or
-                    action == 'mirror' and stamp <= self.last_mirror_ms or
+                    action in ('mirror', *POWER_ACTIONS) and stamp <= self.last_mirror_ms or
                     not 0 <= time.monotonic_ns() // 1_000_000 - stamp < FEEDBACK_SECONDS*1000):
                 raise ValueError('Motor command expired. Wait for fresh feedback and try again.')
         if action == 'unlock':
             return dict(ok=True)
-        if action != 'pause' and self.starting.locked():
-            raise ValueError('The arm is starting. Wait for live feedback.')
+        if action != 'pause' and (self.starting.locked() or self.power_action):
+            raise ValueError('A motor operation is in progress. Wait for live feedback.')
+        if self.release_locked and action not in ('release_all', 'resume_control', 'pause', 'disconnect'):
+            raise ValueError('Torque release requested. Confirm resuming control first.')
         if action == 'manual':
             try:
                 async with self.starting:
@@ -484,6 +630,14 @@ class Arm:
                 self.publish()
         if self.gesture and action != 'pause':
             raise ValueError('Release manual control first.')
+        if action in POWER_ACTIONS and not legacy_demo_park:
+            if not (self.demo or self.admiral and via_admiral):
+                raise ValueError('Reconnect the Admiral viewer.')
+            try:
+                async with self.starting:
+                    return await self._power(data)
+            finally:
+                self.publish()
         if action in ('mirror', 'pause', 'park'):
             try:
                 if action == 'mirror':
@@ -504,6 +658,8 @@ class Arm:
             raise ValueError('Direct counts require the physical CAN bus.')
         if self.mirror.running:
             raise ValueError('Park the arm before using a motor by hand.')
+        if action in ('move', 'hold', 'release', 'idle'):
+            self.parked = False
         try:
             if action == 'connect':
                 rate = data.get('rate', DEFAULT_RATE[name])

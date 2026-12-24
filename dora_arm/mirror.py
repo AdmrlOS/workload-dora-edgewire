@@ -11,6 +11,7 @@ import select
 import struct
 import sys
 import time
+from contextlib import ExitStack
 
 from .body import (GRIPPER, JAWS_OPEN, LIMITS, MODELS, NAMES, OFFSET, REST, SERVOS, TABLE, TICKS, TURNS, Tracker, over_edge,
                    clearance, clip, from_jaws, from_servo, from_turns, links, to_jaws, to_servo, to_turns)
@@ -46,6 +47,104 @@ ELBOW = SERVOS[2]
 STILL = (0.,)*7
 HOT, LOW_VOLTS = 60, 6.0
 SHOULDER_AMPS, SHOULDER_SPEED = 12., 4.  # Rotor turns per second.
+
+
+def _idle_shoulder(link):
+    """Require two fresh node-1 IDLE heartbeats after the one IDLE request."""
+    # CANable has no transmit acknowledgement. Discard all buffered reports
+    # before the request, including any from a previous park or idle period.
+    deadline = time.monotonic()+.15
+    while link.receive() is not None:
+        if time.monotonic() >= deadline:
+            raise ArmError('Could not drain old CAN feedback.')
+    link.send(state_frame(1, IDLE))
+    feedback = Feedback(1)
+    deadline = time.monotonic()+.9
+    while time.monotonic() < deadline:
+        frame = link.receive()
+        if frame is None:
+            time.sleep(.001)
+            continue
+        if frame[0] != (1 << 5 | 1):
+            continue
+        if not feedback.ingest(1, frame[1], time.monotonic()) or feedback.fault or feedback.state != IDLE:
+            feedback = Feedback(1)
+        elif feedback.heartbeats >= 2:
+            return
+    raise ArmError('No fresh confirmation of CAN idle.')
+
+
+def _torque_off(bus, servo):
+    """Identify one servo, disable torque and verify register 40 independently."""
+    unit = bus.inspect(servo)
+    if not unit.identified or unit.model != MODELS[servo]:
+        raise ArmError('Unexpected servo model or ID.')
+    if unit.torque:
+        try:
+            bus._write(unit, 40, [0])
+        except ArmError:
+            # A lost acknowledgement does not establish whether the write
+            # took effect. Read the actual register instead of repeating it.
+            pass
+    status, data = bus._read(servo, 40, 1)
+    if status or data != bytes([0]):
+        raise ArmError('Torque off was not confirmed.')
+
+
+def _release_result(sts_off=(), can_idle=False, errors=()):
+    return dict(ok=can_idle and set(sts_off) == set(ALL) and not errors,
+                sts_off=sorted(sts_off), can_idle=can_idle, errors=list(errors))
+
+
+def _release_all(bus, link, errors=()):
+    """Release a physically supported arm in place, including the elbow.
+
+    This path never powers a motor, writes a pose, or uses cached torque
+    values. Continue checking the other devices after a partial failure.
+    """
+    errors, off, idle = list(errors), [], False
+    if bus is not None:
+        for servo in reversed(ALL):
+            try:
+                _torque_off(bus, servo)
+                off.append(servo)
+            except (ArmError, OSError) as exc:
+                errors.append(f'STS {servo}: {exc}')
+    if link is not None:
+        try:
+            _idle_shoulder(link)
+            idle = True
+        except (ArmError, OSError) as exc:
+            errors.append(f'J1: {exc}')
+    return _release_result(off, idle, errors)
+
+
+def release_only(can, sts):
+    """Open bare adapters after parking. Never run Motors._wake or engage."""
+    if can == sts == 'demo':
+        return _release_result(ALL, True)
+    with ExitStack() as ports:
+        bus, link, errors = None, None, []
+        try:
+            wire = ServoPort(sts, 1_000_000)
+            ports.callback(wire.close)
+            bus = ServoBus(wire)
+        except (ArmError, OSError) as exc:
+            errors.append(f'STS: {exc}')
+        try:
+            link = CANable(can, 500_000)
+            ports.callback(link.close)
+        except (ArmError, OSError) as exc:
+            errors.append(f'J1: {exc}')
+        return _release_all(bus, link, errors)
+
+
+def _release_report(result):
+    phase = 'released' if result['ok'] else 'release_incomplete'
+    note = ('All seven servo torque registers read off and the shoulder reports idle.'
+            if result['ok'] else 'Release incomplete. Keep the arm supported. '+' '.join(result['errors']))
+    return dict(state=dict(phase=phase, note=note, sampled_ms=time.monotonic_ns()//1_000_000),
+                release_all=result)
 
 
 def PARK(pose):
@@ -283,6 +382,9 @@ class Motors:
         self.powered = False
         self._hear(.15)
 
+    def release_all(self):
+        return _release_all(self.bus, self.link)
+
     def close(self):
         for port in (self.link, self.wire):
             if port:
@@ -315,6 +417,10 @@ class DemoMotors:
 
     def release(self):
         self.powered = False
+
+    def release_all(self):
+        self.powered = False
+        return _release_result(ALL, True)
 
     def close(self):
         pass
@@ -380,10 +486,17 @@ class Mirror:
                 self.frame = self.frame_at = self.stages = None
             self.phase = 'joining'
 
-    def park(self):
+    def park(self, until=math.inf):
         if self.phase in ('joining', 'mirroring', 'holding') and not self.gesture:
             self.phase, self.route, self.stuck = 'parking', list(PARK(self.tracker.pose)), 0
+            self.park_until, self.note = until, ''
             self.wanted, self.rise = 0., []
+
+    def park_heartbeat(self, until, now):
+        # A delayed packet cannot revive an expired route, even if the worker
+        # drains several queued heartbeats before the next servo tick.
+        if self.phase == 'parking' and now < self.park_until:
+            self.park_until = until
 
     def _stuck(self):
         """Whether the clearance has kept the arm still for half a second."""
@@ -404,6 +517,9 @@ class Mirror:
         return second, [(a-b)/SMOOTH for a, b in zip(first, second)]
 
     def _target(self, now):
+        if self.phase == 'parking' and now >= self.park_until:
+            self.hold()
+            self.note = 'Park interrupted. The arm is holding.'
         if self.gesture and now >= self.until:
             self.hold()
         if self.phase == 'manual':
@@ -472,15 +588,18 @@ class Mirror:
                     clearance_mm=round(clearance(self.motors.actual)*1000))
 
 
-def run(can, sts, source=None, out=sys.stdout, *, holding=False):
-    source = sys.stdin.fileno() if source is None else source
-
+def run(can, sts, source=None, out=sys.stdout, *, holding=False, release=False):
     def say(**message):
         out.write(json.dumps(message, allow_nan=False)+'\n')
         out.flush()
 
+    releasing = release
     motors = mirror = None
     try:
+        if release:
+            say(**_release_report(release_only(can, sts)))
+            return
+        source = sys.stdin.fileno() if source is None else source
         motors = (DemoMotors if can == 'demo' else Motors)(can, sts)
         mirror = Mirror(motors, holding=holding)
         buffer, tick, last, report, open_ = b'', time.monotonic(), None, 0, True
@@ -495,14 +614,29 @@ def run(can, sts, source=None, out=sys.stdout, *, holding=False):
                 *lines, buffer = (buffer+chunk).split(b'\n')
                 for line in lines:
                     message = json.loads(line)
+                    if message.get('do') == 'release_all':
+                        if (mirror.phase != 'holding' or mirror.gesture or
+                                max(map(abs, mirror.tracker.velocity)) >= .5):
+                            say(state=mirror.state(), release_all=_release_result(
+                                errors=['Stop and wait for the arm to hold before releasing torque.']))
+                            continue
+                        # Terminal on success AND failure. Never issue a new
+                        # goal (including freeze) after any torque-off attempt.
+                        releasing = True
+                        say(**_release_report(motors.release_all()))
+                        return
                     if message.get('do') == 'begin_manual':
                         mirror.begin_manual(message['gesture'], message['until'])
                     elif message.get('do') == 'manual':
                         mirror.manual(message['gesture'], message['q'], message['gap'], message['until'], time.monotonic())
+                    elif message.get('do') == 'park':
+                        mirror.park(message.get('until', math.inf if can == 'demo' else 0.))
+                    elif message.get('do') == 'park_heartbeat':
+                        mirror.park_heartbeat(message['until'], time.monotonic())
                     elif 'q' in message:
                         mirror.pose(message['q'], message['v'], message['at'], message['gap'])
                     else:
-                        dict(hold=mirror.hold, resume=mirror.resume, park=mirror.park)[message['do']]()
+                        dict(hold=mirror.hold, resume=mirror.resume)[message['do']]()
             now = time.monotonic()
             dt = min(.03, now-last) if last else PERIOD
             last = now
@@ -514,7 +648,10 @@ def run(can, sts, source=None, out=sys.stdout, *, holding=False):
                 report = now+.05
             tick = max(tick+PERIOD, now)
             time.sleep(max(0, tick-time.monotonic()))
-    except ArmError as exc:
+    except (ArmError, OSError) as exc:
+        if releasing:
+            say(**_release_report(_release_result(errors=[str(exc)])))
+            return
         held = bool(motors and motors.powered)
         if held:
             motors.freeze()
@@ -526,4 +663,6 @@ def run(can, sts, source=None, out=sys.stdout, *, holding=False):
 
 
 if __name__ == '__main__':
-    run(sys.argv[1], sys.argv[2], holding='--hold' in sys.argv[3:])
+    if sys.argv[3:] not in ([], ['--hold'], ['--release']):
+        raise SystemExit('Expected CAN and STS adapters followed by --hold or --release.')
+    run(sys.argv[1], sys.argv[2], holding='--hold' in sys.argv[3:], release='--release' in sys.argv[3:])

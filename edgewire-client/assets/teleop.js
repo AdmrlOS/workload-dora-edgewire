@@ -55,10 +55,70 @@
   const names=['Pitch','Roll','Arm twist','Elbow','Forearm','Wrist','Wrist roll','Grip'];
   const keymap={KeyA:'left',KeyD:'right',KeyW:'forward',KeyS:'back',KeyQ:'down',KeyE:'up',KeyF:'close',KeyR:'open'};
   const axes=[];
+  let powerPending=null, powerGeneration=0,parkViewer=null;
+  const powerAction=()=>powerPending||mirror()?.power_action;
+  const parking=()=>mirror()?.state?.phase==='parking'||powerAction()==='park';
+  const released=report=>report?.ok===true&&report.can_idle===true&&
+    Array.isArray(report.sts_off)&&report.sts_off.length===7&&report.errors?.length===0&&
+    [1,2,3,4,5,6,7].every(id=>report.sts_off?.includes(id));
+  function powerBlock(action){
+    const m=mirror(),a=arm();
+    if(!live||!m?.power_controls||!simulationLive()||!token||!session||!owned||
+       !window.motorAccess(a)?.open||document.hidden||time()-received>450)
+      return 'Wait for a live control session';
+    if(gesture||m.gesture||warming||powerAction()||time()-lastStop<250||current.gem.active||current.gem.busy||
+       held||demo||m.running&&m.state?.phase!=='holding')return 'Stop motion first';
+    if(action==='resume_control')return m.release_locked?'':'Controls are already available';
+    if(!a.demo&&(!a.can.present||!a.sts.present))return 'Check both motor adapters';
+    if(action==='release_all')return released(m.release_all)&&m.release_locked?'Torque release already verified':'';
+    return m.parked?'Already parked':blocked();
+  }
+  async function powerCommand(action){
+    const viewer=window.motorAccess(arm()),generation=powerGeneration;
+    const why=powerBlock(action);
+    if(why){problem=why;render();return;}
+    problem='';
+    powerPending=action;
+    if(action==='park')parkViewer={session,boot};
+    render();
+    try{
+      const fields=action==='release_all'?{confirmed:true,supported:true}:{confirmed:true};
+      const result=await request(viewer,action,fields);
+      if(generation!==powerGeneration||viewer!==window.motorAccess(arm()))return;
+      if(action==='release_all'&&!released(result.release_all)){
+        throw Error(result.release_all?.errors?.join(' ')||'The device did not verify every motor.');
+      }
+      if(!result.ok)throw Error('The device did not confirm the request.');
+      // Keep movement disabled through the round trip to a new state snapshot.
+      const until=time()+1200,prior=stamp;
+      while(stamp===prior&&generation===powerGeneration&&time()<until)
+        await new Promise(resolve=>setTimeout(resolve,25));
+    }catch(error){
+      if(generation===powerGeneration)problem=(action==='release_all'?'Torque unconfirmed. Keep supporting the arm. ':'')+error.message;
+    }finally{
+      powerPending=null;render();
+    }
+  }
+  function confirmPower(action){
+    if(powerBlock(action))return;
+    const release=action==='release_all',viewer=window.motorAccess(arm()),lease=session;
+    const question=release?
+      'Release torque on all seven joints and the gripper? The arm can drop or unfold immediately, even when parked. Keep it supported until the device confirms every motor. Electrical power stays connected.':
+      'Park will move the arm, close the gripper and fold the elbow. Once parked, only the elbow stays powered. Check the full path, clear the jaws and keep the cutoff in reach.';
+    const wasRunning=mirror().running,wasParked=mirror().parked;
+    window.askMotor(question,()=>{
+      if(session!==lease||viewer!==window.motorAccess(arm())||wasRunning!==mirror().running||wasParked!==mirror().parked){
+        problem='Arm state changed. Check it before trying again.';render();return;
+      }
+      powerCommand(action);
+    },{label:release?'Release all torque':'Park arm',support:release});
+  }
   function blocked(source){
     const a=arm();
     if(!available||!live||!a?.mirror?.manual||!simulationLive()||!token||!session||
         !window.motorAccess(a)?.open||time()-received>450)return 'Waiting for live feedback';
+    if(powerAction())return 'Waiting for the device';
+    if(a.mirror.release_locked)return 'Select Return to controls before moving';
     if(current.gem.active||current.gem.busy||demo||held||latestFeedback?.stop_latched)return 'Finish the current task first';
     if(!owned)return operatorBusy?'Another viewer has control':'Connecting control channel';
     if(warming)return 'Connecting the motor channel';
@@ -71,13 +131,14 @@
     return '';
   }
   function stop(){
-    window.invalidateMotorStart();
+    parkViewer=null;
+    powerGeneration++;window.invalidateMotorStart();
     end();
     stopGesture();
     lastStop=time();
     const viewer=session,sendStop=()=>{if(viewer===session)send({type:'gem_stop',run_id:'arm'});};
     sendStop();setTimeout(sendStop,60);setTimeout(sendStop,150);
-    problem='Stop requested · torque stays on';
+    problem=mirror()?.release_locked?'':'Stop requested · check feedback';
     render();
   }
   function end(reason=''){
@@ -159,7 +220,15 @@
     }
     return next.map((v,i)=>clamp(v,current.arm.joints[i].lower,current.arm.joints[i].upper));
   }
+  function checkParking(){
+    if(!parkViewer)return;
+    if(session!==parkViewer.session||boot!==parkViewer.boot){parkViewer=null;return;}
+    if(!owned||!simulationLive()||time()-received>450||document.hidden||
+        !arm()?.demo&&!feeds.head.sceneLive())stop();
+    else if(!parking())parkViewer=null;
+  }
   function tick(){
+    checkParking();
     const g=gesture;
     if(!g)return;
     const why=blocked(g.source);
@@ -244,8 +313,16 @@
     if(begin('keyboard',{action,key:e.code}))start(gesture);
   });
   window.addEventListener('keyup',e=>{if(gesture?.key===e.code)end();});
-  window.addEventListener('pagehide',()=>end('Viewer closed'));
+  window.addEventListener('pagehide',()=>{if(parkViewer)stop();else end('Viewer closed');});
+  window.addEventListener('blur',()=>{if(parkViewer)stop();});
   $('manual-stop').onclick=stop;
+  $('manual-park').onclick=()=>confirmPower('park');
+  $('manual-release').onclick=()=>confirmPower('release_all');
+  $('manual-resume').onclick=()=>{
+    if(released(mirror()?.release_all))return powerCommand('resume_control');
+    window.askMotor('Torque status is uncertain. Have the operator check all motors and supports before returning to controls. The next drag can engage every joint.',
+      ()=>powerCommand('resume_control'),{label:'Return to controls',support:true});
+  };
   $('manual-claim').onclick=()=>{
     if(live&&operatorBusy&&!gesture&&simulationLive()){
       problem='';send({type:'claim',take_idle:true});
@@ -259,7 +336,7 @@
   $('mode-manual').onclick=()=>{if(!copyActive())mode(true);};
   $('task-mirror').onclick=()=>$('mirror-start').click();
   function mode(on){
-    window.invalidateMotorStart();
+    powerGeneration++;window.invalidateMotorStart();
     end();stopGesture();
     live=on;problem='';
     document.body.classList.toggle('manual',live);
@@ -312,18 +389,44 @@
     $('manual-claim').hidden=!live||!operatorBusy||owned||!!current?.gem?.active||!simulationLive();
     const a=arm(),m=mirror(),s=m?.state,q=validPose(),busy=!!current?.gem?.active;
     const copying=copyActive(),why=live?blocked(gesture?.source):'';
-    $('mode-manual').disabled=busy||copying||!!demo||s?.phase==='parking';
-    $('mode-tasks').disabled=!!gesture;
+    const power=powerAction(),locked=!!m?.release_locked,off=locked&&released(m.release_all);
+    const alarm=locked&&!off&&power!=='release_all';
+    const stale=!simulationLive()||time()-received>450;
+    if(live){
+      $('manual-readme').hidden=locked||parking()||power==='release_all';
+      $('jog').inert=locked||!!power||parking();
+      $('arm').setAttribute('aria-disabled',String(locked||!!power||parking()));
+    }
+    $('manual-power').hidden=!live||!m?.power_controls;
+    $('manual-resume').hidden=!locked;
+    $('manual-park').hidden=locked;
+    $('manual-release').hidden=off;
+    for(const [id,action] of [['manual-park','park'],['manual-release','release_all'],['manual-resume','resume_control']]){
+      const reason=powerBlock(action);
+      $(id).disabled=!!reason;
+      $(id).title=reason||(action==='park'?'Fold the arm and leave the elbow powered':
+        action==='release_all'?'Remove torque after supporting the arm':'Next drag engages motors. This button sends no motor command.');
+    }
+    $('mode-manual').disabled=busy||copying||!!demo||!!power||parking();
+    $('mode-tasks').disabled=!!gesture||!!power||parking();
     $('task-mirror').hidden=live||copying;
     $('task-mirror').disabled=$('mirror-start').disabled||busy||!!m?.gesture;
-    set('manual-state',a?.demo?'Simulated motors':copying?'Physical mirror':!live?'Simulation':
+    const state=stale?'Feedback lost':power==='release_all'?'Releasing torque':parking()?'Parking':
+      alarm?'Check torque':off?'Torque off':m?.parked?'Parked':'';
+    const details=stale?'Check the arm locally · torque unknown':power==='release_all'?'Keep supporting the arm while the device checks every motor':
+      parking()?'Keep the path clear · Stop & hold interrupts parking':
+      alarm?'Keep supporting the arm. '+(m.release_all?.errors?.join(' ')||'Release incomplete. Check the motors.'):
+      off?'Shoulder idle · 7 servos off · Keep the arm supported':
+      m?.parked?'Elbow powered · Support the arm before releasing torque':'';
+    $('console-bar').classList.toggle('power-warning',alarm);
+    set('manual-state',live&&state?state:a?.demo?'Simulated motors':copying?'Physical mirror':!live?'Simulation':
       gesture?.starting?'Reading motors':gesture?.requested?'Driving':s?.phase==='parking'?'Parking':
       s?.phase==='manual'?'Driving':why?'Waiting':m?.running?'Holding':'Ready');
-    set('manual-status',why||problem||(!live&&!$('motors-notice').hidden&&$('motors-notice').textContent)||(live?(s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag engages the motors':'Release to brake · Esc to stop'):
+    set('manual-status',live&&(stale||locked||parking())&&details||why||problem||live&&details||(!live&&!$('motors-notice').hidden&&$('motors-notice').textContent)||(live?(s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag engages the motors':'Release to brake · Esc to stop'):
       copying?'The physical arm follows the simulator':'Physical arm independent'));
     if(!live)return;
-    set('selection-label',view?.driveMode?'Drag to move the gripper':view?.selected?.label||'Drag a link to rotate the joint');
-    set('pose-source',q?'MEASURED POSE':m?.running?'ENCODER FEEDBACK UNAVAILABLE':'PREVIEW · MOTORS IDLE');
+    set('selection-label',locked?'Return to controls before driving':parking()?'Moving to the folded position':view?.driveMode?'Drag to move the gripper':view?.selected?.label||'Drag a link to rotate the joint');
+    set('pose-source',q?'MEASURED POSE':m?.running?'WAITING FOR ENCODERS':'PREVIEW · NO ENCODER DATA');
     set('clearance',q&&Number.isFinite(s?.clearance_mm)?s.clearance_mm+' mm model clearance':'');
     const rtt=$('transport-rtt').textContent;
     set('jog-latency',rtt&&rtt!=='—'?'EdgeWire · '+rtt+' ms':'');
@@ -337,16 +440,17 @@
   // Warm only the reliable channel. The probe neither opens serial ports
   // nor claims a motor lease. All bus commands require a fresh challenge.
   async function probe(){
-    if(!available||warming||gesture||!live||!simulationLive()||!owned||
+    if(!available||warming||gesture||powerAction()||parking()||!live||!simulationLive()||!owned||
         probeSession===session&&time()-probeAt<45000)return;
     const viewer=window.motorAccess(arm());
     if(!viewer?.managed||!viewer.open)return;
     warming=true;probeAt=time();probeSession=session;
-    try{await request(viewer,'probe');if(viewer===window.motorAccess(arm()))problem='';}
+    try{await request(viewer,'probe');}
     catch(e){if(viewer===window.motorAccess(arm())){problem=e.message;probeAt=time()-40000;}}
     finally{warming=false;}
   }
   window.teleop={observe,model,end,cameraLost:feed=>{
+    if(parkViewer&&feed===feeds.head)stop();
     if(gesture&&(feed===feeds.head||feed===feeds[gesture.source]))end('Camera lost');
   },get live(){return live;},get available(){return available;},get engaged(){return !!gesture;}};
   setInterval(tick,40);

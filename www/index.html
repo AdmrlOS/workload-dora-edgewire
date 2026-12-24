@@ -10,6 +10,11 @@
     <button id="mode-tasks" aria-pressed="false">VLA &amp; tasks</button>
   </nav>
   <div class="console-state"><b id="manual-state"></b><span id="manual-status" role="status"></span><button id="manual-claim" hidden>Take control</button></div>
+  <div id="manual-power" role="group" aria-label="Arm power and parking" hidden>
+    <button id="manual-resume" hidden title="Prepare for a new gesture. This button sends no motor command.">Return to controls</button>
+    <button id="manual-park" disabled>Park</button>
+    <button id="manual-release" disabled>Release torque</button>
+  </div>
   <button id="task-mirror" hidden>Mirror tasks on arm</button>
   <button id="manual-stop" title="Stop physical motion and hold torque (Esc)"><span aria-hidden="true">■</span> Stop &amp; hold</button>
 </section>
@@ -129,7 +134,8 @@
 </section>
 <dialog id="motor-confirm" aria-labelledby="motor-question">
   <form method="dialog"><p id="motor-question"></p>
-    <div class="actions"><button value="">Cancel</button><button class="primary" value="yes">Continue</button></div></form>
+    <label id="motor-support" hidden><input type="checkbox" autocomplete="off" id="motor-supported">I confirm the arm is physically supported and the gripper is empty.</label>
+    <div class="actions"><button value="" autofocus>Cancel</button><button id="motor-accept" class="primary" value="yes">Continue</button></div></form>
 </dialog>
 <dialog id="order-chat" aria-labelledby="chat-heading">
   <div class="packing-head"><h2 id="chat-heading">Conversation with GEM</h2><button id="chat-close" type="button" aria-label="Close history">✕</button></div>
@@ -217,7 +223,7 @@
   </details>
   <div id="gemHandoff"></div>
 </section>
-<button type="button" id="motor-options" hidden aria-controls="motors" aria-expanded="false">Motor setup &amp; parking</button>
+<button type="button" id="motor-options" hidden aria-controls="motors" aria-expanded="false">Motor setup</button>
 <section id="motors" class="motors" aria-labelledby="motors-heading" hidden>
   <div class="packing-head"><h2 id="motors-heading">Physical arm</h2><span id="motors-mode" class="badge"></span></div>
   <div class="motor-layout">

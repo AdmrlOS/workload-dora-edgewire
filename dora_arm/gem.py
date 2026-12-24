@@ -12,7 +12,7 @@ import time
 from aiohttp import web
 from .model import HOME, inverse_kinematics, tool_tip, validate_positions
 from .physics import DROP_ZONE, APPROACH_HEIGHT, LIFT_HEIGHT, valid_ball_pickup
-from .arm import Arm
+from .arm import Arm, POWER_ACTIONS
 from .blocks import SURVEY
 from .fulfilment import Fulfilment
 from .assistant import Assistant
@@ -87,12 +87,27 @@ class Skill:
         self.voice = LocalVoice(self.state, self.trace)
         self.scene = self.wrist = None
         self.arm = Arm(self.state, self.mirror_pose, self.mirror_allowed, has_realtime=motor_viewer is not None,
-                       gate=gate, manual_check=self.manual_check)
+                       gate=gate, manual_check=self.manual_check, power_check=self.power_check)
         store.gem = self.state
         store.stop_skill = self.stop
 
     def camera_ready(self):
         return self.scene is not None and self.scene.live()
+
+    def power_check(self, session, action):
+        if self.gate.manual or self.arm.gesture:
+            raise ValueError('Release manual control first.')
+        if self.state['active'] or self.state['busy'] or self.captures and self.captures.blocks_motion:
+            raise ValueError('Stop the active task or replay first.')
+        if not self.store.watched(session) or not self.gate.status(session)['owned']:
+            raise ValueError('Take control in the current dashboard first.')
+        target = self.gate.latest()
+        if target and target['enabled'] and target['valid_until_monotonic_s'] > self.gate.clock():
+            raise ValueError('Release the control and wait for motion to stop.')
+        if action == 'park':
+            if not self.arm.demo and not self.camera_ready():
+                raise ValueError('Park requires a live scene camera.')
+            self.frame()
 
     def manual_check(self, session, wrist):
         """Recheck the actual owner and every live source throughout a gesture."""
@@ -318,11 +333,11 @@ class Skill:
                     raise ValueError('Stop the simulator task or replay before moving hardware.')
             via_admiral = (self.arm.admiral and from_agent and self.motor_viewer is not None
                            and self.motor_viewer(data))
-            if (self.arm.demo and data.get('action') in ('manual', 'probe')
+            if (self.arm.demo and data.get('action') in ('manual', 'probe', *POWER_ACTIONS)
                     and not (self.motor_viewer and self.motor_viewer(data))):
                 raise ValueError('Reconnect the demo viewer.')
             return await self.arm.dispatch(data, via_admiral=via_admiral)
-        if (self.gate.manual or self.arm.gesture) and op in (
+        if (self.gate.manual or self.arm.gesture or self.arm.power_action) and op in (
                 'scene', 'pack', 'plan', 'execute', 'resume', 'start', 'real-shadow', 'shadow'):
             raise ValueError('Release manual control before starting a task.')
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):

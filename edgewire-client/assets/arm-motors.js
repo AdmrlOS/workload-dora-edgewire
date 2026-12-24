@@ -24,17 +24,24 @@
   window.invalidateMotorStart=invalidate;
   // window.confirm() would freeze the page: the camera times out behind it and
   // the feedback waiting afterwards is too old for the device to accept.
-  function ask(question,action){
+  function ask(question,action,{label='Continue',support=false}={}){
     const dialog=$('motor-confirm'),viewer=accessFor(current?.gem?.arm),generation=cancelled;
     $('motor-question').textContent=question;
+    const check=$('motor-supported'),accept=$('motor-accept');
+    $('motor-support').hidden=!support;
+    check.checked=false;
+    accept.textContent=label;
+    accept.disabled=support;
+    check.onchange=()=>{accept.disabled=support&&!check.checked;};
     dialog.returnValue='';
     dialog.onclose=()=>{
-      if(generation!==cancelled||dialog.returnValue!=='yes')return;
+      if(generation!==cancelled||dialog.returnValue!=='yes'||support&&!check.checked)return;
       if(accessFor(current?.gem?.arm)!==viewer)return report(reconnect);
       action();
     };
     dialog.showModal();
   }
+  window.askMotor=ask;
   const reconnect='Reconnect the Admiral viewer.';
   // A challenge rotates on every report. Access belongs to the viewer session,
   // and a delayed command must not transfer it to another viewer.
@@ -183,7 +190,7 @@
   };
   $('mirror-park').onclick=()=>{
     if($('mirror-park').disabled)return;
-    const park=()=>send(null,'park');
+    const park=()=>send(null,'park',{confirmed:true,session,freshness_token:token});
     if(current.gem.arm.demo)return park();
     ask('Park closes the jaws, folds the arm and releases torque except at the elbow. Check the path and keep the cutoff in reach. Park now?',park);
   };
@@ -323,9 +330,10 @@
     if(mirror){
       const start=$('mirror-start'),copy=copying(arm),block=copy?'':mirrorBlock(arm);
       text(start,copy?'Stop':mirror.running?'Resume':'Mirror the simulator');
-      start.disabled=!copy&&(!live||!!sending||!!block||phase==='parking'||phase==='manual'||!!mirror.gesture);
-      $('mirror-park').hidden=!mirror.running||phase==='parking';
-      $('mirror-park').disabled=!live||!!sending||phase==='manual'||!!mirror.gesture;
+      start.disabled=!copy&&(!live||!!sending||!!mirror.release_locked||!!mirror.power_action||!!block||phase==='parking'||phase==='manual'||!!mirror.gesture);
+      $('mirror-park').hidden=!mirror.running||phase==='parking'||!!mirror.power_controls&&window.teleop?.available;
+      $('mirror-park').disabled=!live||!!sending||phase==='manual'||!!mirror.gesture||
+        !!mirror.power_controls&&(!camera||!owned||phase!=='holding'||!!current.gem.active||!!mirror.power_action);
       text($('mirror-status'),mirror.note||mirror.state?.note||(phase?phases[phase]+(mirror.state.blocked?' · keeping clear of the post':''):
         sending==='mirror'?'Starting…':block));
       if(mirror.running)manual=false;
