@@ -173,8 +173,8 @@ RUN --mount=type=bind,source=scripts,target=/opt/demo/scripts,ro \
     && echo '{"text":"Ready."}' | python dora_arm/voice_worker.py /opt/llm/kokoro/kokoro-v1.0.int8.onnx /opt/llm/kokoro/voices-v1.0.bin af_heart | grep -q '^UklGR' \
     && GEM_LLM_MODEL=/nonexistent python -m unittest discover -s tests
 ARG IMAGE_REVISION=development
-LABEL org.opencontainers.image.title="Dora × EdgeWire GEM arm simulator" \
-      org.opencontainers.image.description="GEM and PincOpen simulation with wrist and bench cameras, EdgeWire and Foxglove" \
+LABEL org.opencontainers.image.title="Dora × EdgeWire GEM arm" \
+      org.opencontainers.image.description="GEM teleoperation and simulation with PincOpen wrist and scene cameras, EdgeWire and Foxglove" \
       org.opencontainers.image.vendor="Admiral" \
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
       org.opencontainers.image.licenses="Apache-2.0 AND MIT AND CC-BY-NC-SA-4.0 AND CC-BY-SA-4.0"

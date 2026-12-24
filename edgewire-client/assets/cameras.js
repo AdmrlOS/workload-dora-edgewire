@@ -40,7 +40,8 @@ window.CameraFeed = class {
     const query=new URLSearchParams(window.location.search);
     const sources=query.getAll(id);
     this.virtual=sources.length===0;
-    this.autoScene=id==='head'&&this.virtual&&!query.getAll('scene').includes('virtual');
+    this.role=id==='head'?'scene':'wrist';
+    this.autoScene=this.virtual&&!query.getAll('scene').includes('virtual');
     frame.dataset.source=this.virtual?'virtual':'mjpeg';
     tag.textContent=this.virtual?'Virtual':'MJPEG';
     canvas.hidden=true;
@@ -104,7 +105,7 @@ window.CameraFeed = class {
       this.tag.textContent='Physical';
       const screen=this.scene=document.createElement('canvas');
       screen.hidden=true;
-      screen.setAttribute('aria-label','Physical scene camera');
+      screen.setAttribute('aria-label','Physical '+this.role+' camera');
       this.frame.prepend(screen);
       this.retryDelay=1000;
     }
@@ -116,7 +117,7 @@ window.CameraFeed = class {
   }
 
   async readScene(connection){
-    const response=await fetch('/camera/scene.mjpg',{signal:connection.signal,
+    const response=await fetch('/camera/'+this.role+'.mjpg',{signal:connection.signal,
       mode:'same-origin',redirect:'error',cache:'no-store'});
     if(!response.ok||!/^multipart\/x-mixed-replace;\s*boundary=frame$/i.test(response.headers.get('content-type')))
       throw Error('Scene stream unavailable');
@@ -174,6 +175,7 @@ window.CameraFeed = class {
 
   pauseScene(){
     if(!this.scene)return;
+    window.teleop?.cameraLost(this);
     this.connection?.abort();
     this.connection=null;
     clearTimeout(this.timeout);

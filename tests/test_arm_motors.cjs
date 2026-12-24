@@ -148,64 +148,44 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
     await p.unlock();
     assert.equal(p.calls.length,0);
   }
-  // The Admiral HTTP proxy serves the device's own page, with no gateway.
-  p = panel(managed, true, {token:'challenge'});
-  assert(!p.$('motors-prompt').hidden && p.$('motors-token').hidden);
-  await p.unlock();
-  assert(!p.$('motor-buses').hidden);
-  p.drag(2100);
-  await later(10);
-  assert.deepEqual(p.calls.map(c=>[c.action,c.session,c.freshness_token]),
-    [['unlock','viewer','challenge'],['move','viewer','challenge']]);
-  p.context.session='replacement';
-  p.render();
-  assert(p.$('motor-buses').hidden, 'Reconnecting closes the panel');
-  p = panel(managed, true, viewer);
-  assert(p.$('motors-token').hidden && p.$('motors-token').disabled);
-  assert(!p.$('motors-prompt').hidden);
-  assert.equal(p.$('motors-submit').textContent,'Open motor controls');
-  assert.equal(p.calls.length,0, 'Never unlock on load');
-  p.replies = [new Promise(resolve => {finish = resolve;})];
-  const opening=p.unlock();
-  assert(p.$('motors-submit').disabled);
-  await p.unlock();
-  assert.equal(p.calls.length,1);
-  p.context.session='replacement';
-  finish();
-  await opening;
-  assert(p.$('motor-buses').hidden, 'A delayed response cannot unlock a different session');
-  await p.unlock();
-  assert(!p.$('motor-buses').hidden);
-  p.context.token='next';
-  p.drag(2100);
-  await later(10);
-  assert.deepEqual(p.calls.map(c=>c.action),['unlock','unlock','move']);
-  assert.deepEqual(p.calls.map(c=>c.freshness_token),['challenge','challenge','next']);
-  assert(p.calls.every(c=>c.client===viewer.socket.client && !('token' in c)));
-  assert.equal(p.calls.at(-1).session,'replacement');
-  p.context.token=null;
-  p.render();
-  assert(p.$('motor-buses').hidden && p.$('motors-prompt').hidden);
-  p.context.token='current';
-  await p.unlock();
-  p.slider().oninput();
-  assert.equal(p.calls.at(-1).action,'unlock','A stale drag cannot resume after reconnecting');
-  p.replies=['Reconnect the Admiral viewer.'];
-  p.drag(2110);
-  await later(10);
-  assert(p.$('motor-buses').hidden && !p.$('motors-prompt').hidden);
-  await p.unlock();
-  p.live=false;
-  p.render();
-  assert(p.$('motor-buses').hidden && p.$('motors-prompt').hidden);
+  // Both managed transports reuse the signed-in viewer with no access prompt.
+  for (const transport of [{token:'challenge'},viewer]) {
+    p=panel(managed,true,transport);
+    assert(p.$('motors-prompt').hidden&&p.$('motors-token').hidden&&!p.$('motor-buses').hidden);
+    await p.unlock();
+    assert.equal(p.calls.length,0,'No token or lease request on load');
+    p.replies=[new Promise(resolve=>{finish=resolve;})];
+    p.drag(2100);
+    p.drag(2110);
+    p.context.session='replacement';
+    p.render();
+    finish();
+    await later(20);
+    assert.equal(p.calls.length,1,'A pending movement cannot transfer to a replacement session');
+    p.context.token='next';
+    p.drag(2110);
+    await later(10);
+    assert.deepEqual(p.calls.map(c=>[c.action,c.session,c.freshness_token]),
+      [['move','viewer','challenge'],['move','replacement','next']]);
+    assert(p.calls.every(c=>!('token' in c)&&(!transport.socket||c.client===viewer.socket.client)));
+    p.context.token=null;
+    p.render();
+    assert(p.$('motor-buses').hidden&&p.$('motors-prompt').hidden);
+    p.context.token='current';
+    p.render();
+    p.slider().oninput();
+    assert.equal(p.calls.length,2,'A stale drag cannot resume after reconnecting');
+    p.live=false;
+    p.render();
+    assert(p.$('motor-buses').hidden&&p.$('motors-prompt').hidden);
+  }
 
   // One button copies the simulator. Motor setup stays folded away.
   const arm={...managed,feedback_ms:1000,can:idle,sts:idle,mirror:{running:false,note:'',state:null}};
   p=panel(arm,true,viewer);
-  await p.unlock();
   const start=p.$('mirror-start');
   assert(p.$('motor-buses').hidden&&!start.disabled&&p.$('mirror-park').hidden);
-  assert.equal(p.calls.length,1,'Opening the dashboard never moves the arm');
+  assert.equal(p.calls.length,0,'Opening the dashboard never moves the arm');
   p.$('motor-manual').onclick();
   assert(!p.$('motor-buses').hidden);
   for(const [obj,key,bad] of [[p,'scene',false],[p.context,'owned',false],[arm.sts,'present',false]]){
@@ -216,18 +196,22 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   }
   p.confirmed=false;start.onclick();
   await later(10);
-  assert.equal(p.calls.length,1,'Starting must be confirmed');
+  assert.equal(p.calls.length,0,'Starting must be confirmed');
   p.confirmed=true;
   p.whileOpen=()=>{p.context.session='replacement';};
   start.onclick();
   await later(10);
-  assert.equal(p.calls.length,1,'A reconnect behind the question cancels it');
+  assert.equal(p.calls.length,0,'A reconnect behind the question cancels it');
   p.whileOpen=null;p.context.session='viewer';p.render();
-  await p.unlock();p.calls.pop();
+  start.onclick();
+  p.context.window.invalidateMotorStart();
+  arm.feedback_ms=1050;
+  await later(50);
+  assert.equal(p.calls.length,0,'Stop cancels the wait for fresh feedback');
   start.onclick();
   arm.feedback_ms=1100;
   await later(50);
-  assert.deepEqual({...p.calls[1]},{op:'arm',action:'mirror',bus:null,boot:'boot',client:viewer.socket.client,
+  assert.deepEqual({...p.calls[0]},{op:'arm',action:'mirror',bus:null,boot:'boot',client:viewer.socket.client,
     session:'viewer',freshness_token:'challenge',feedback_ms:1100});
   arm.mirror={running:true,note:'',state:{phase:'mirroring',note:'',blocked:true}};
   p.gem.active=true;p.context.owned=false;p.render();
@@ -237,11 +221,15 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   assert.match(p.$('mirror-status').textContent,/clear of the post/);
   start.onclick();
   await later(5);
-  assert.equal(p.calls.length,2,'Stop uses the live channel');
+  assert.equal(p.calls.length,1,'Stop uses the live channel');
   assert.deepEqual({...p.stops[0]},{type:'gem_stop',run_id:'arm'});
   arm.mirror.state.phase='holding';
   p.scene=false;p.render();
   assert.equal(start.textContent,'Resume');
+  p.confirmed=false;
+  p.$('mirror-park').onclick();
+  assert.equal(p.calls.length,1,'Park requires confirmation');
+  p.confirmed=true;
   p.$('mirror-park').onclick();
   await later(5);
   assert.equal(p.calls.at(-1).action,'park','The arm can park without the camera');

@@ -26,6 +26,8 @@ LAG = 0, .09, .06, .09, .07, .07, .07  # s. Each motor trails a moving goal by t
 SMOOTH = .04
 STALE = .25          # s without a simulated pose before the arm stops and waits.
 SLOW = .5            # Speed factor while joining the simulator or parking.
+MANUAL_DEGREES = 5.  # Maximum lead from the latest encoder when a packet arrives.
+MANUAL_GAP = .006    # Same limit for the jaws, in metres.
 # deg between command and encoder, and consecutive samples of it, some 30 ms apart.
 ERROR, ERROR_TICKS = (14, 14, 14, 14, 10, 10, 10), (36, 12, 12, 12, 6, 6, 6)
 LOAD_TICKS = 20      # Consecutive samples above the joint's LOAD, in % of stall torque.
@@ -319,34 +321,67 @@ class DemoMotors:
 
 
 class Mirror:
-    def __init__(self, motors):
+    def __init__(self, motors, *, holding=False):
         self.motors = motors
+        if holding and clip(motors.actual) != list(motors.actual):
+            raise ArmError('Measured pose is outside the manual limits. Check the arm.')
         motors.engage()
         self.tracker = Tracker(motors.actual)
-        self.phase, self.note = 'joining', ''
-        self.rise = RISE(motors.actual)
+        self.phase, self.note = 'holding' if holding else 'joining', ''
+        self.rise = [] if holding else RISE(motors.actual)
+        self.gesture, self.until, self.sampled_ms = None, 0., 0
+        self.direct = holding
         self.frame = self.frame_at = None
         self.stages, self.smoothed_at = None, 0.
         self.stuck = 0
-        self.route, self.over, self.strained = [], [0]*7, [0]*7
+        self.route, self.over, self.strained = [list(motors.actual)] if holding else [], [0]*7, [0]*7
         self.error, self.target = 0., list(motors.actual)
         self.gap = self.wanted = motors.gap
 
     def pose(self, degrees, speeds, at, gap):
+        if self.direct:
+            return
         self.frame, self.frame_at = (list(degrees), list(speeds)), at
         if self.phase in ('joining', 'mirroring'):
             self.wanted = gap
 
     def hold(self):
-        if self.phase in ('joining', 'mirroring', 'parking'):
+        self.gesture = None
+        self.wanted = self.gap
+        if self.phase in ('joining', 'mirroring', 'parking', 'manual'):
             self.phase, self.route = 'holding', [self.tracker._braking(self.tracker.velocity)]
 
+    def begin_manual(self, gesture, until):
+        if self.phase != 'holding' or self.gesture:
+            raise ArmError('Wait for the arm to hold before steering.')
+        self.gesture, self.until, self.direct = gesture, until, True
+        self.rise, self.note, self.stages, self.stuck = [], '', None, 0
+        self.frame = self.frame_at = None
+
+    def manual(self, gesture, q, gap, until, now):
+        # Check the original server deadlines here too. Queued IPC messages
+        # cannot restart a gesture after a worker stall or a lost parent.
+        if not self.gesture or self.gesture != gesture:
+            return
+        if now >= min(self.until, until):
+            self.hold()
+            return
+        self.until, self.phase = until, 'manual'
+        self.target = clip([clamp(v, a-MANUAL_DEGREES, a+MANUAL_DEGREES)
+                            for v, a in zip(q, self.motors.actual, strict=True)])
+        measured = self.motors.gap
+        self.wanted = clamp(gap, measured-MANUAL_GAP, measured+MANUAL_GAP)
+
     def resume(self):
-        if self.phase == 'holding':
+        if self.phase == 'holding' and not self.gesture:
+            if self.direct:
+                # Only an explicit simulator task can request this route.
+                self.direct, self.rise = False, RISE(self.tracker.pose)
+                self.frame = self.frame_at = self.stages = None
             self.phase = 'joining'
 
     def park(self):
-        if self.phase in ('joining', 'mirroring', 'holding'):
+        if self.phase in ('joining', 'mirroring', 'holding') and not self.gesture:
             self.phase, self.route, self.stuck = 'parking', list(PARK(self.tracker.pose)), 0
             self.wanted, self.rise = 0., []
 
@@ -369,9 +404,14 @@ class Mirror:
         return second, [(a-b)/SMOOTH for a, b in zip(first, second)]
 
     def _target(self, now):
+        if self.gesture and now >= self.until:
+            self.hold()
+        if self.phase == 'manual':
+            return self.target, STILL, SLOW
         if self.phase in ('joining', 'mirroring'):
             if self.frame is None or now-self.frame_at > STALE:
                 self.phase, self.note, self.stages = 'joining', 'Waiting for the simulator.', None
+                self.wanted = self.gap
                 return self.tracker._braking(self.tracker.velocity), STILL, SLOW
             self.note = ''
             if self.rise:
@@ -419,18 +459,20 @@ class Mirror:
             self.gap = clamp(self.wanted, max(0, self.gap-step), min(JAWS_OPEN, self.gap+step))
         self.motors.send(self.tracker.pose, self.tracker.velocity, self.gap)
         self._check(self.motors.poll())
+        self.sampled_ms = time.monotonic_ns() // 1_000_000
         self.target = target
         self.error = max(abs(a-b) for a, b in zip(self.motors.actual, target))
         return True
 
     def state(self):
         digits = lambda values: [round(v, 2) for v in values]
-        return dict(phase=self.phase, note=self.note, target=digits(self.target), command=digits(self.tracker.pose), actual=digits(self.motors.actual),
+        return dict(phase=self.phase, note=self.note, sampled_ms=self.sampled_ms, gesture=self.gesture,
+                    target=digits(self.target), command=digits(self.tracker.pose), actual=digits(self.motors.actual),
                     error=round(self.error, 1), gap_mm=round(self.motors.gap*1000, 1), blocked=self.tracker.blocked, health=self.motors.health,
                     clearance_mm=round(clearance(self.motors.actual)*1000))
 
 
-def run(can, sts, source=None, out=sys.stdout):
+def run(can, sts, source=None, out=sys.stdout, *, holding=False):
     source = sys.stdin.fileno() if source is None else source
 
     def say(**message):
@@ -440,7 +482,7 @@ def run(can, sts, source=None, out=sys.stdout):
     motors = mirror = None
     try:
         motors = (DemoMotors if can == 'demo' else Motors)(can, sts)
-        mirror = Mirror(motors)
+        mirror = Mirror(motors, holding=holding)
         buffer, tick, last, report, open_ = b'', time.monotonic(), None, 0, True
         while True:
             while open_ and select.select([source], [], [], 0)[0]:
@@ -453,7 +495,11 @@ def run(can, sts, source=None, out=sys.stdout):
                 *lines, buffer = (buffer+chunk).split(b'\n')
                 for line in lines:
                     message = json.loads(line)
-                    if 'q' in message:
+                    if message.get('do') == 'begin_manual':
+                        mirror.begin_manual(message['gesture'], message['until'])
+                    elif message.get('do') == 'manual':
+                        mirror.manual(message['gesture'], message['q'], message['gap'], message['until'], time.monotonic())
+                    elif 'q' in message:
                         mirror.pose(message['q'], message['v'], message['at'], message['gap'])
                     else:
                         dict(hold=mirror.hold, resume=mirror.resume, park=mirror.park)[message['do']]()
@@ -480,4 +526,4 @@ def run(can, sts, source=None, out=sys.stdout):
 
 
 if __name__ == '__main__':
-    run(sys.argv[1], sys.argv[2])
+    run(sys.argv[1], sys.argv[2], holding='--hold' in sys.argv[3:])

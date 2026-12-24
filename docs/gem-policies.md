@@ -1,8 +1,10 @@
 # Run the GEM demo
 
-**Simulation only.** For offline packing, [set up Python](../README.md#run-directly-on-a-mac-or-linux-workstation), run `make simulate` and open [the local viewer](http://127.0.0.1:18088/). For a provisioned Jetson, use `make run` and the dashboard URL printed by the gateway, normally [127.0.0.1:18150](http://127.0.0.1:18150/).
+For offline packing, [set up Python](../README.md#run-directly-on-a-mac-or-linux-workstation), run `make simulate` and open [the local viewer](http://127.0.0.1:18088/). For a provisioned Jetson, use `make run` and the dashboard URL printed by the gateway, normally [127.0.0.1:18150](http://127.0.0.1:18150/).
 
 The gateway uses the Admiral CLI login or prompts for sign-in. Live control uses a scoped `arm-realtime` grant. For each policy request the gateway obtains a separate reliable `arm` grant, verifies device identity and revokes the grant afterwards. A single UDP token does not confer camera upload access.
+
+On the measured Orin arm, choose **Teleoperate** for manual control or **VLA & tasks** to run the examples below. Keep the USB camera views open. The simulator renders its own camera pair for ACT pickup and checkpoint comparisons. **Mirror tasks on arm** separately enables physical tracking of simulator motion. The task still operates on simulated objects. Only [the real-camera preview](#physical-gem-setup) sends a pair of physical images to a checkpoint.
 
 ## Pack an order offline
 
@@ -19,7 +21,7 @@ The controller checks the requested slot and grip with simulator feedback, then 
 
 1. Select **Ball demo** on a Jetson with ACT provisioned. Click **Random ball** or **Reset ball**. The driver confirms the new position. For a CPU-only preview, use **Scripted demo**.
 2. Click **Run ACT pickup**. Wait for the survey pose and paired image transfer. Keep the dashboard connected until the stage changes to locating the ball.
-3. After the host accepts both images, the viewer can disconnect. Observe **Grasp**, **Lift**, **Release** and **Placed**. The task ends after one attempt. **Stop pickup** sends an interrupt over the realtime channel while connected. Select **Fulfilment** to return to the packing scene.
+3. Observe **Grasp**, **Lift**, **Release** and **Placed**. The simulator can finish after the viewer disconnects. Physical tracking requires a connected operator. **Stop pickup** interrupts the task over the realtime channel. Select **Fulfilment** to return to the packing scene.
 
 The camera renderers use the same joint measurement, optics and printed assembly as the dashboard. They render an additional 640 × 480 exposure for inference. Only JPEGs and the observed pose enter the isolated GPU process. A ridge readout on both spatial feature maps of [GEM ACT](https://huggingface.co/jclinton1/act-gem-stack-blocks-three-200k-val) estimates XY. The known ball radius and fixed blue pad geometry complete the plan. The GPU worker never receives the simulated ball position. The task manager uses measured ball state to detect scene changes and score the outcome.
 
@@ -38,9 +40,12 @@ Both use [three-block demonstrations](https://huggingface.co/datasets/jclinton1/
 
 ## Physical GEM setup
 
-**Physical GEM** opens the profile editor. Map the EMEET C950 bench camera and OV5693 wrist camera to separate loopback MJPEG forwards. Use 640 × 480 at 30 fps and allow anonymous CORS for the dashboard origin when those feeds are cross-origin. Choose ACT or X-VLA. Set joint signs, offsets and gripper endpoints, then paste a named LeRobot observation or eight readings from a stationary arm. Use **Preview real pair** and keep the arm still. The browser cannot verify hardware exposure timestamps. Confirm the pose and images before choosing **Predict once on Jetson**. The sample goes only to the verified Jetson. Neither profile export nor shared simulator telemetry includes the sample.
+1. In the signed-in EdgeWire gateway, open **Test ACT or X-VLA with real cameras**. Choose ACT or X-VLA and keep the arm still.
+2. With **USB cameras and live encoders** selected, click **Preview real pair**. The browser checks two successive physical reports and fills in the seven measured joint angles. The PincOpen linkage converts the gripper encoder to pad separation. The preview maps 0–60 mm to 0–100%. Each live view is centre-cropped to 4:3 and resized to 640 × 480. The browser cannot verify hardware exposure times.
+3. Check both images, the pose, joint signs, offsets and gripper endpoints. The simulator elbow at home has a different sign from the ACT training observations. See [follower calibration](gem-inference.md).
+4. Confirm this observation and choose **Predict once on Jetson**. The verified Jetson returns a prediction without sending motor commands. Reconnecting requires a fresh USB preview. Profile exports exclude the images and measured readings.
 
-**Restore virtual** returns to the simulation. There is no serial, CAN or motor-enable path. Before considering actuation, compare recorded paired observations and physical follower actions with the shadow outputs, including joint signs, range coverage and gripper travel. The simulator elbow at home has a different sign from the ACT training observations. See [follower calibration](gem-inference.md).
+If live encoders are unavailable, choose **USB cameras and typed pose** and paste eight measured values or a named LeRobot observation. **Forwarded MJPEG URLs and typed pose** supports separate 640 × 480, 30 fps forwards. Cross-origin forwards require anonymous CORS for the dashboard origin. Choose **Restore virtual** to return from forwarded feeds to the simulator.
 
 ## Optional cloud planning
 
@@ -58,7 +63,7 @@ setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs env HOME="$D" 
 setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs env HOME="$D" /opt/venv/bin/python /opt/demo/scripts/gem_xvla_setup.py "$D/gem-xvla"
 ```
 
-Restart the workload after provisioning. When `/dev/nvmap` and the runtime are available, the entrypoint launches a separate unprivileged worker with the GPU group. The Dora graph clears supplemental groups. The setup also compiles ACT with TensorRT for that GPU and refuses the result if it differs from PyTorch by more than 0.2°. Without a compiled engine ACT runs in PyTorch: 48 ms per camera pair on an Orin Nano instead of 18 ms. Compiling needs about 3 GB of free memory, so stop the planner first by setting `GEM_LLM_SERVER` to a missing path. Startup requires no downloads and initiates no motion. Check which additional device nodes your CUDA configuration exposes. The application has no physical driver. An unprovisioned image supports offline fulfilment, manual control and scripted simulation.
+Restart the workload after provisioning. When `/dev/nvmap` and the runtime are available, the entrypoint launches a separate unprivileged worker with the GPU group. The Dora graph clears supplemental groups. The setup also compiles ACT with TensorRT for that GPU and refuses the result if it differs from PyTorch by more than 0.2°. On an Orin Nano, ACT ran in 48 ms per camera pair with PyTorch and 18 ms with TensorRT. Compiling needs about 3 GB of free memory, so stop the planner first by setting `GEM_LLM_SERVER` to a missing path. Startup requires no downloads and initiates no motion. Check which additional device nodes your CUDA configuration exposes. An unprovisioned image supports offline fulfilment, manual control and scripted simulation.
 
 ## Reproduce the ACT ball adapter
 

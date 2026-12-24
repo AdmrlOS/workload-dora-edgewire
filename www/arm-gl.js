@@ -43,7 +43,7 @@ window.ArmView = class ArmView {
     if(this.head)return;
     let drag=null;
     canvas.addEventListener('pointerdown',e=>{
-      if(!this.q||this.head)return;
+      if(!this.q||this.head||drag||e.isPrimary===false)return;
       canvas.focus?.();
       const hit=!e.altKey&&e.button===0?(!this.physical&&(this.pov||this.driveMode)?{kind:'drive',label:'Drive gripper · drag across the tray'}:this.pick(e.clientX,e.clientY)):null;
       if(hit){this.selected=hit;this.onSelect?.(hit);this.draw();}
@@ -55,6 +55,11 @@ window.ArmView = class ArmView {
     const movePointer=e=>{
       if(!drag||e.pointerId!==drag.pointerId)return;
       drag.lastX=e.clientX;drag.lastY=e.clientY;
+      if(this.manual&&drag.kind!=='orbit'){
+        if(e.buttons!==undefined&&!(e.buttons&1)){this.cancelInteraction();return;}
+        this.onEdit?.({phase:'move',kind:drag.kind,index:drag.index,dx:e.clientX-drag.x,dy:drag.y-e.clientY});
+        return;
+      }
       if(drag.kind==='orbit'){this.yaw=drag.yaw+(e.clientX-drag.x)*.008;this.pitch=Math.max(.15,Math.min(1.3,drag.pitch+(e.clientY-drag.y)*.006));this.draw();return;}
       if(drag.kind==='drive'){
         const normalize=v=>{const n=Math.hypot(v[0],v[1])||1;return [v[0]/n,v[1]/n,0];};
@@ -73,7 +78,7 @@ window.ArmView = class ArmView {
     const finish=(event,cancelled)=>{
       if(!drag||(event&&event.pointerId!==drag.pointerId))return;
       // Some browsers coalesce a short swipe into down/up without a final move.
-      if(!cancelled&&event&&(event.clientX!==(drag.lastX??drag.x)||event.clientY!==(drag.lastY??drag.y))){
+      if(!this.manual&&!cancelled&&event&&(event.clientX!==(drag.lastX??drag.x)||event.clientY!==(drag.lastY??drag.y))){
         movePointer(event);
       }
       const ended=drag;drag=null;
@@ -268,7 +273,7 @@ window.ArmView = class ArmView {
     // Work surface with a 50 mm reference grid and a low, lined pickup tray.
     this.block(base,[.10,.05,-.014],[1.02,1.02,.024],[.15,.2,.28]);
     this.render(this.grid,this.mul(this.T(.10,.05,0),this.S(1/3,1/3,1)),[.22,.28,.37],this.gl.LINES);
-    if(this.physical){this.contactShadow(0,0,.11,.56);return;}
+    if(this.physical||this.manual){this.contactShadow(0,0,.11,.56);return;}
     if(this.scene.blocks)this.packingBench(base,this.scene.blocks,frames[6]);
     if(this.pickupSurface){
       this.render(this.pickupSurface,base,[.255,.33,.42]);

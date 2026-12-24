@@ -23,7 +23,7 @@ func cameraRequest() *http.Request {
 	return r
 }
 
-func cameraDevice(t *testing.T, g *gateway, status int, contentType, body string) {
+func cameraDevice(t *testing.T, g *gateway, path string, status int, contentType, body string) {
 	t.Helper()
 	g.gemDial = func(ctx context.Context, token string) (link, error) {
 		if token != "admrl_ew_test-secret" {
@@ -34,7 +34,7 @@ func cameraDevice(t *testing.T, g *gateway, status int, contentType, body string
 			defer server.Close()
 			server.SetDeadline(time.Now().Add(2 * time.Second))
 			r, err := http.ReadRequest(bufio.NewReader(server))
-			if err != nil || r.Method != http.MethodGet || r.Host != "gem" || r.RequestURI != sceneCameraPath ||
+			if err != nil || r.Method != http.MethodGet || r.Host != "gem" || r.RequestURI != path ||
 				r.Header.Get("Origin") != "http://gem" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 				t.Error("Unsafe camera request", err)
 				return
@@ -51,19 +51,37 @@ func TestCameraForwardsStreamIndependentlyOfGEM(t *testing.T) {
 	g.gemBusy.Store(true)
 	const kind = "multipart/x-mixed-replace; boundary=frame"
 	const frame = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n"
-	cameraDevice(t, g, 200, kind, frame+frame)
+	cameraDevice(t, g, sceneCameraPath, 200, kind, frame+frame)
 	resp := gemCall(g, cameraRequest())
 	if resp.Code != 200 || !resp.Flushed || resp.Body.String() != frame+frame || resp.Header().Get("Content-Type") != kind ||
 		resp.Header().Get("Set-Cookie") != "" || resp.Header().Get("Location") != "" || resp.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("Unexpected camera response", resp)
 	}
-	if !g.gemBusy.Load() || g.cameraViewers.Load() != 0 {
+	if !g.gemBusy.Load() || g.sceneViewers.Load() != 0 {
 		t.Fatal("Camera leaked its viewer slot or touched the GEM lock")
 	}
 	awaitAuth(t, func() bool {
 		_, err := os.Stat(g.auth.cli + ".released")
 		return err == nil
 	})
+}
+
+func TestCameraRoutesWristWithIndependentViewerLimit(t *testing.T) {
+	g := gemGateway(t)
+	g.sceneViewers.Store(2)
+	cameraDevice(t, g, wristCameraPath, 200, "multipart/x-mixed-replace; boundary=frame", "--frame\r\n")
+	r := cameraRequest()
+	r.URL.Path = wristCameraPath
+	if resp := gemCall(g, r); resp.Code != 200 || !resp.Flushed || resp.Body.String() != "--frame\r\n" {
+		t.Fatal("Wrist stream not forwarded", resp)
+	}
+	if g.sceneViewers.Load() != 2 || g.wristViewers.Load() != 0 {
+		t.Fatal("Wrist stream used the wrong viewer slot")
+	}
+	g.wristViewers.Store(2)
+	if gemCall(g, r).Code != 429 {
+		t.Error("Wrist viewer limit ignored")
+	}
 }
 
 func TestCameraRejectsUnsafeRequests(t *testing.T) {
@@ -83,17 +101,20 @@ func TestCameraRejectsUnsafeRequests(t *testing.T) {
 		{400, func(r *http.Request) { r.Method = http.MethodPost }},
 		{400, func(r *http.Request) { r.URL.RawQuery = "source=other" }},
 	} {
-		r := cameraRequest()
-		tc.edit(r)
-		if resp := gemCall(g, r); resp.Code != tc.status {
-			t.Errorf("Expected %d, got %d", tc.status, resp.Code)
+		for _, path := range []string{sceneCameraPath, wristCameraPath} {
+			r := cameraRequest()
+			r.URL.Path = path
+			tc.edit(r)
+			if resp := gemCall(g, r); resp.Code != tc.status {
+				t.Errorf("%s: expected %d, got %d", path, tc.status, resp.Code)
+			}
 		}
 	}
-	g.cameraViewers.Store(2)
+	g.sceneViewers.Store(2)
 	if gemCall(g, cameraRequest()).Code != 429 {
 		t.Error("Viewer limit ignored")
 	}
-	g.cameraViewers.Store(0)
+	g.sceneViewers.Store(0)
 	g.auth.signOut(context.Background())
 	if gemCall(g, cameraRequest()).Code != 401 {
 		t.Error("Allowed signed-out viewer")
@@ -113,7 +134,7 @@ func TestCameraPreservesAvailabilityAndRejectsBadStreams(t *testing.T) {
 		{200, "multipart/x-mixed-replace; boundary=bad", 502},
 	} {
 		g := gemGateway(t)
-		cameraDevice(t, g, tc.status, tc.kind, "device-secret")
+		cameraDevice(t, g, sceneCameraPath, tc.status, tc.kind, "device-secret")
 		r := cameraRequest()
 		r.Header.Del("Sec-Fetch-Site")
 		r.Header.Set("Origin", gemOrigin)
@@ -155,7 +176,7 @@ func TestCameraSignOutInterruptsStalledFeed(t *testing.T) {
 	g.auth.signOut(context.Background())
 	select {
 	case <-done:
-		if g.cameraViewers.Load() != 0 {
+		if g.sceneViewers.Load() != 0 {
 			t.Fatal("Sign-out leaked the camera slot")
 		}
 	case <-time.After(2 * time.Second):

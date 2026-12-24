@@ -103,9 +103,9 @@ async function scene(){
     assert.throws(()=>context.sceneFrames(()=>{})(Buffer.from(input)));
   }
   const forced=camera('head','?scene=virtual');
-  for(const c of [forced,wrist,local,camera('wrist',''),camera('head','?head=')])c.feed.showScene();
+  for(const c of [forced,wrist,local,camera('wrist','?scene=virtual'),camera('head','?head=')])c.feed.showScene();
   assert(!forced.feed.sceneLive()&&!wrist.feed.sceneLive());
-  assert.equal(requests.length,0,'Explicit sources, forced virtual and wrist stay untouched');
+  assert.equal(requests.length,0,'Explicit sources and forced virtual stay untouched');
   assert(forced.feed.virtual);
   const mirror=[],preview={getContext(){return {drawImage:image=>mirror.push(image.id)};}},previewStatus={};
   head.feed.attachPreview(preview,previewStatus);
@@ -167,6 +167,17 @@ async function scene(){
   head.feed.destroy();
   assert(!head.feed.sceneLive());
   assert.equal(timers.size,0);
-  console.log('Virtual, forwarded and physical scene camera selection, framing and reconnection passed.');
+  const live=camera('wrist','');
+  live.feed.showScene();
+  assert.equal(requests.at(-1).url,'/camera/wrist.mjpg');
+  assert.equal(live.tag.textContent,'Physical');
+  requests.at(-1).stream.enqueue(part(9));
+  await tick();
+  assert(live.feed.sceneLive()&&!head.feed.sceneLive(),'A wrist frame cannot satisfy the scene interlock');
+  assert.equal(draws.at(-1),9);
+  live.feed.destroy();
+  assert(!live.feed.sceneLive()&&live.canvas.hidden);
+  assert.equal(timers.size,0);
+  console.log('Virtual, forwarded and dual USB selection, framing and reconnection passed.');
 }
 scene().catch(error=>{console.error(error);process.exitCode=1;});

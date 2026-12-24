@@ -1,4 +1,4 @@
-"""Read hardware-compressed MJPEG from a single Linux V4L2 scene camera.
+"""Select the scene and wrist USB cameras and read their Linux V4L2 MJPEG.
 
 No image conversion, recording, or connection to the motion controller.
 """
@@ -20,10 +20,7 @@ QUEUE, DEQUEUE, STREAM_ON, STREAM_OFF = 0xc058560f, 0xc0585611, 0x40045612, 0x40
 CAPTURE, MMAP = 1, 1
 
 
-def device():
-    """Never pick an arbitrary webcam or a UVC metadata node."""
-    if sys.platform != 'linux' or struct.calcsize('P') != 8:
-        return None
+def _scene_device():
     selected = os.getenv('GEM_SCENE_CAMERA', 'auto')
     if selected == 'off':
         return None
@@ -31,6 +28,31 @@ def device():
         return Path(selected)
     paths = list(Path('/dev/v4l/by-id').glob('*EMEET_SmartCam_C950*-video-index0'))
     return paths[0] if len(paths) == 1 else None
+
+
+def device(role='scene'):
+    """Prefer stable camera IDs. Never infer a role from /dev/videoN order."""
+    if sys.platform != 'linux' or struct.calcsize('P') != 8:
+        return None
+    if role == 'scene':
+        return _scene_device()
+    if role != 'wrist':
+        raise ValueError('Unknown camera role')
+    selected = os.getenv('GEM_WRIST_CAMERA', 'auto')
+    if selected == 'off':
+        return None
+    scene = _scene_device()
+    scene_node = scene.resolve() if scene else None
+    if selected != 'auto':
+        wrist = Path(selected)
+        return wrist if wrist.resolve() != scene_node else None
+
+    # The Orin's wrist camera identifies its USB module as DECXIN1.
+    # Avoid opening an unrelated webcam merely because it is the only other one.
+    devices = [p for p in Path('/dev/v4l/by-id').glob('usb-*-video-index0')
+               if ('decxin1' in p.name.lower() or 'ov5693' in p.name.lower())
+               and p.resolve() != scene_node]
+    return devices[0] if len(devices) == 1 else None
 
 
 def _buffer(index=0):

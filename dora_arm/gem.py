@@ -85,13 +85,27 @@ class Skill:
         self.trace = Trace(self.state)
         self.assistant = Assistant(self)
         self.voice = LocalVoice(self.state, self.trace)
-        self.scene = None
-        self.arm = Arm(self.state, self.mirror_pose, self.mirror_allowed, has_realtime=motor_viewer is not None)
+        self.scene = self.wrist = None
+        self.arm = Arm(self.state, self.mirror_pose, self.mirror_allowed, has_realtime=motor_viewer is not None,
+                       gate=gate, manual_check=self.manual_check)
         store.gem = self.state
         store.stop_skill = self.stop
 
     def camera_ready(self):
         return self.scene is not None and self.scene.live()
+
+    def manual_check(self, session, wrist):
+        """Recheck the actual owner and every live source throughout a gesture."""
+        if self.state['active'] or self.state['busy'] or self.captures and self.captures.blocks_motion:
+            raise ValueError('Stop the task or replay before steering.')
+        if not self.store.watched(session) or not self.gate.status(session)['owned']:
+            raise ValueError('Take control before steering.')
+        if not self.arm.demo:
+            if not self.camera_ready():
+                raise ValueError('Wait for the live scene camera.')
+            if wrist and not (self.wrist and self.wrist.live()):
+                raise ValueError('Wait for the live wrist camera.')
+        self.frame()
 
     def mirror_allowed(self, session):
         # Never hand the physical motors to another viewer. A task holds control
@@ -304,7 +318,13 @@ class Skill:
                     raise ValueError('Stop the simulator task or replay before moving hardware.')
             via_admiral = (self.arm.admiral and from_agent and self.motor_viewer is not None
                            and self.motor_viewer(data))
+            if (self.arm.demo and data.get('action') in ('manual', 'probe')
+                    and not (self.motor_viewer and self.motor_viewer(data))):
+                raise ValueError('Reconnect the demo viewer.')
             return await self.arm.dispatch(data, via_admiral=via_admiral)
+        if (self.gate.manual or self.arm.gesture) and op in (
+                'scene', 'pack', 'plan', 'execute', 'resume', 'start', 'real-shadow', 'shadow'):
+            raise ValueError('Release manual control before starting a task.')
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
             return await self.assistant.dispatch(data)
         if op == 'transcribe':

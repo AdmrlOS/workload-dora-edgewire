@@ -1,4 +1,4 @@
-"""Share one on-demand scene capture across a bounded number of HTTP viewers."""
+"""Share one on-demand capture per camera across a bounded number of HTTP viewers."""
 import asyncio
 from contextlib import closing
 import logging
@@ -8,12 +8,12 @@ import time
 from aiohttp import web
 from . import scene_camera
 
-PATH = '/camera/scene.mjpg'
 
-
-class SceneStream:
-    def __init__(self, state):
+class CameraStream:
+    def __init__(self, state, role):
         self.state = state
+        self.role = role
+        self.key = role + '_camera'
         self.readers = set()
         self.task = None
         self.stop = None
@@ -22,9 +22,9 @@ class SceneStream:
     async def discover(self, app):
         # Keep the real panel selected once detected, even on unplug.
         async def detect():
-            while not self.state.get('scene_camera'):
-                if await asyncio.to_thread(scene_camera.device) is not None:
-                    self.state['scene_camera'] = True
+            while not self.state.get(self.key):
+                if await asyncio.to_thread(scene_camera.device, self.role) is not None:
+                    self.state[self.key] = True
                     return
                 await asyncio.sleep(3)
         monitor = asyncio.create_task(detect())
@@ -56,7 +56,7 @@ class SceneStream:
                         due = time.monotonic() + .09
                         loop.call_soon_threadsafe(self._publish, frame, time.monotonic())
         except (OSError, ValueError) as exc:
-            logging.warning('Scene camera unavailable: %s', exc)
+            logging.warning('%s camera unavailable: %s', self.role, exc)
         finally:
             loop.call_soon_threadsafe(self._publish, None)
 
@@ -78,9 +78,9 @@ class SceneStream:
             raise web.HTTPForbidden()
         if request.query_string:
             raise web.HTTPBadRequest()
-        path = await asyncio.to_thread(scene_camera.device)
+        path = await asyncio.to_thread(scene_camera.device, self.role)
         if not path:
-            if self.state.get('scene_camera'):
+            if self.state.get(self.key):
                 raise web.HTTPServiceUnavailable()
             raise web.HTTPNotFound()
         if len(self.readers) >= 4 or self.task and (self.task.done() or self.stop.is_set()):
@@ -119,9 +119,9 @@ class SceneStream:
         return response
 
 
-def add_scene_route(app, state):
-    stream = SceneStream(state)
-    app.router.add_get(PATH, stream.handle, allow_head=False)
+def add_camera_route(app, state, role):
+    stream = CameraStream(state, role)
+    app.router.add_get(f'/camera/{role}.mjpg', stream.handle, allow_head=False)
     app.cleanup_ctx.append(stream.discover)
     app.on_shutdown.append(stream.shutdown)
     return stream

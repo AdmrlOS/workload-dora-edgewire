@@ -250,7 +250,7 @@ func TestDevelopmentCredentialNeverAppliesOutsideLoopbackMode(t *testing.T) {
 
 func TestEmbeddedFrontendWorksWithoutAnAssetDirectory(t *testing.T) {
 	g := &gateway{cfg: config{wtURL: "https://127.0.0.1:18111/wt"}}
-	for _, path := range []string{"/", "/app.js", "/datagram-transport.js", "/arm-gl.js", "/gem.bin", "/gem-credits.txt", "/cameras.js", "/style.css", "/foxglove.html", "/foxglove-layout.json", "/dora-logo.svg", "/dora-logo.svg"} {
+	for _, path := range []string{"/", "/app.js", "/teleop.js", "/datagram-transport.js", "/arm-gl.js", "/gem.bin", "/gem-credits.txt", "/cameras.js", "/style.css", "/foxglove.html", "/foxglove-layout.json", "/dora-logo.svg", "/dora-logo.svg"} {
 		response := httptest.NewRecorder()
 		g.handler().ServeHTTP(response, httptest.NewRequest("GET", path, nil))
 		if response.Code != 200 || response.Body.Len() == 0 {

@@ -25,11 +25,11 @@ class ControlSession:
     def vouches(self, data):
         """Whether a motor request comes from this live viewer.
 
-        Opening a cold reliable tunnel can take seconds. A panel open acquires
-        no rights for later operations and sends no bus command.
+        Opening a cold reliable tunnel can outlast the initial challenge.
+        Probe and legacy panel open never send commands to a bus.
         """
         now = self.clock()
-        return self.id == data.get('session') and (data.get('action') == 'unlock' or any(
+        return self.id == data.get('session') and (data.get('action') in ('probe', 'unlock') or any(
             token == data.get('freshness_token') and now < deadline for token, deadline in self.challenges))
 
     def close(self):
@@ -82,13 +82,17 @@ class ControlSession:
                 return dict(type='error', request_id=request_id, message=str(error))
             return dict(type='recording_ack', request_id=request_id, action=action)
         if kind == 'target':
-            if self.captures and self.captures.blocks_motion and (data.get('enabled') or data.get('reset_scene') or data.get('block_action')):
-                raise ValueError('Stop replay before moving the arm')
-            if not self.store.snapshot()['healthy']: raise ValueError('Dora feedback is not healthy')
-            token = data.get('freshness_token')
-            deadline = next((expiry for value, expiry in self.challenges if value == token), 0.0)
-            result = self.gate.submit(self.id, data, deadline)
-            if self.on_command: self.on_command()
+            try:
+                if self.captures and self.captures.blocks_motion and (data.get('enabled') or data.get('reset_scene') or data.get('block_action')):
+                    raise ValueError('Stop replay before moving the arm')
+                if not self.store.snapshot()['healthy']: raise ValueError('Dora feedback is not healthy')
+                token = data.get('freshness_token')
+                deadline = next((expiry for value, expiry in self.challenges if value == token), 0.0)
+                result = self.gate.submit(self.id, data, deadline)
+            except (ValueError, TypeError, OverflowError):
+                self.gate.end_manual(self.id)
+                raise
+            if self.on_command and 'manual' not in data: self.on_command()
             return dict(type='accepted', **result)
         if kind == 'metrics':
             if not self.gate.status(self.id)['owned']: raise ValueError('Only the current operator reports control latency')

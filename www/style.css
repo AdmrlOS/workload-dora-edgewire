@@ -476,3 +476,88 @@ body:has(.camera.expanded){overflow:hidden}
 @media(max-width:779px){
   #motors[data-drive="open"] #motor-camera{position:sticky;top:var(--camera-top,80px)}
 }
+
+/* The same workspace and camera streams stay mounted across mode changes. */
+.manual-only,#console-bar[hidden],#task-mirror[hidden]{display:none}
+.has-console header{position:relative}
+#console-bar{display:flex;align-items:center;gap:18px;padding:12px 0;border-bottom:1px solid var(--rule);
+  position:sticky;top:0;z-index:18;background:var(--paper)}
+.has-console:has(.camera.expanded) #console-bar{position:static}
+#console-bar nav{display:flex}
+#console-bar button{padding:9px 16px;min-height:40px;font-size:14px;white-space:nowrap}
+#console-bar [aria-pressed=true]{opacity:1;color:white;background:var(--blue);border-color:var(--blue)}
+.console-state{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px;margin-right:auto}
+.console-state b{font-size:15px;white-space:nowrap}
+#manual-status{color:var(--muted);font-size:13px}
+#manual-stop,#manual-stop:hover{border-color:#ac3129;background:#ae3228;color:white}
+#manual-stop:hover{background:#851f18}
+#manual-stop span{margin-right:5px}
+.has-console:has(.camera.expanded) #manual-stop{position:fixed;right:3vw;top:2vh;z-index:110}
+#motor-options{margin:14px 0;cursor:pointer;font-weight:600}
+.has-console #motors[data-drive=open] #encoder-panel,
+.has-console:not(.motor-options-open) #motors,
+.has-console.manual :is(.intro,#packing,#order-trace,.drive-help,.task-strip,.policy-row,#gem-planner,
+ #gem-results,#recording-panel,.workspace,#motors,#scene-note,#tray-view,.scene-hud){display:none!important}
+.manual #manual-readme{display:block;font-size:13px;color:var(--muted);padding:12px 0}
+.manual #manual-readme strong{font-size:14px;color:var(--ink);margin-right:10px}
+.manual #arm-hud{display:flex;gap:16px;justify-content:space-between;position:absolute;inset:14px 16px auto;
+  pointer-events:none;color:#e4ecff;font:11px/1.4 var(--mono)}
+.manual #arm-hud>:not(:empty){background:#0b1325df;padding:3px 6px}
+.manual #pose-source{color:#a1e6d4}
+.has-console :is(#encoder-link,#mirror-start){display:none}
+.has-console #motors-notice:not([hidden]){display:block}
+.has-console #motors{scroll-margin-top:102px}
+.manual #motor-options{display:none}
+.manual #jog{display:block;padding:12px 0}
+.manual .jog-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+.manual .jog-row>span:first-child{margin-right:12px}
+.manual .jog-row label{display:flex;align-items:center;gap:8px;margin-left:10px}
+.manual .jog-row select,.manual .jog-row button{background:var(--card);color:var(--ink);border:1px solid var(--rule);
+  font:600 13px Archivo,Arial,sans-serif;min-height:36px;padding:6px 11px}
+.manual .jog-row kbd{color:var(--muted)}
+.manual .jog-latency{margin-left:auto;font:11px var(--mono)}
+.manual #jog-axes{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));border:1px solid var(--rule);background:var(--rule);gap:1px;margin-top:12px}
+.manual #jog-axes>div{display:grid;grid-template-columns:auto 1fr auto;align-items:center;padding:8px;gap:5px;
+  background:var(--card);font-size:12px;text-align:center}
+.manual #jog-axes span{grid-column:1/-1;font-weight:600;white-space:nowrap}
+.manual #jog-axes output{font:12px var(--mono);color:var(--blue)}
+.manual #jog-axes button{min-height:30px;width:28px;font-size:17px;padding:0}
+.manual #jog button{touch-action:none;user-select:none}
+.manual #jog button:hover{border-color:var(--blue);color:var(--blue)}
+.manual #jog button.pressed{background:var(--blue);color:white}
+.manual #jog .note{margin:10px 0 0}
+.manual .policy-panel{padding:0;border:none;background:none}
+.manual #gh-setup{margin:0}
+.manual .camera-frame[data-source=scene]{touch-action:none;cursor:grab}
+.manual .camera-frame[data-source=scene]:active{cursor:grabbing}
+#wrist-panel:has([data-source=scene]) .camera-source{color:#88e0c6}
+.manual .camera-frame[data-source=missing]::before{content:"Waiting for USB camera";position:absolute;inset:0;display:grid;place-items:center;color:#c7cfde;font:12px var(--mono)}
+.manual [data-source=missing] canvas{display:none}
+@media(min-width:981px){
+ body.manual .studio{grid-template-columns:minmax(0,1fr) clamp(286px,min(36%,calc((100dvh - 456px)*.885)),530px)}
+ body.manual .studio .panel-heading{height:45px}
+ body.manual .camera-heading{height:35px}
+ .manual header{padding-block:8px;min-height:62px}
+ .manual .runtime-brand img{width:120px;padding:6px 10px}
+}
+@media(max-width:1190px){.manual #jog-axes{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:980px){
+ #console-bar{flex-wrap:wrap;gap:8px 12px}
+ #console-bar nav{margin-right:auto}
+ .console-state{order:4;width:100%}
+ .manual .jog-row>span:first-child,.manual .jog-row kbd{display:none}
+ .manual .jog-row label{margin-left:0}
+ .has-console .camera-frame{scroll-margin-top:124px}
+}
+@media(max-width:680px){
+ #console-bar{padding:10px 0}
+ #console-bar button{font-size:12px;padding:7px 9px;min-height:36px}
+ #manual-stop span{display:none}
+ .manual #jog-axes{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .manual #jog-axes button{width:36px;min-height:36px}
+ .manual .jog-row{gap:5px}
+ .manual .jog-row button{padding:6px 10px}
+ .manual .studio .scene{height:310px}
+ .manual #arm-hud{inset:8px 8px auto;gap:6px;font-size:9px}
+ .manual #manual-readme strong{display:block;margin:0}
+}

@@ -50,7 +50,7 @@ class DatagramTransport {
     if(this.busy)return;this.busy=true;
     try{
       while(this.pending.size&&this.readyState===1){
-        const key=['release','claim','target','hello','ping','metrics'].find(k=>this.pending.has(k))||this.pending.keys().next().value;
+        const key=['gem_stop','release','claim','target','hello','ping','metrics'].find(k=>this.pending.has(k))||this.pending.keys().next().value;
         const {data,at}=this.pending.get(key);this.pending.delete(key);
         if(performance.now()-at>20)continue;
         const packet=new TextEncoder().encode(JSON.stringify({...data,_client:this.client,_packet:++this.packet,session_id:this.session}));

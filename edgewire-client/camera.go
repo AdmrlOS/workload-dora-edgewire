@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
-const sceneCameraPath = "/camera/scene.mjpg"
+const (
+	sceneCameraPath = "/camera/scene.mjpg"
+	wristCameraPath = "/camera/wrist.mjpg"
+)
 
-func (g *gateway) sceneCamera(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) camera(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	// Browsers normally omit Origin for a same-origin image or fetch GET.
@@ -21,7 +24,8 @@ func (g *gateway) sceneCamera(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Same-origin request required.", http.StatusForbidden)
 		return
 	}
-	if r.Method != http.MethodGet || r.URL.EscapedPath() != sceneCameraPath ||
+	path := r.URL.EscapedPath()
+	if r.Method != http.MethodGet || (path != sceneCameraPath && path != wristCameraPath) ||
 		r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 {
 		http.Error(w, "Camera GET required.", http.StatusBadRequest)
 		return
@@ -30,9 +34,14 @@ func (g *gateway) sceneCamera(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Use the local client with Admiral sign-in.", http.StatusUnauthorized)
 		return
 	}
-	// Don't use the GEM request lock or a realtime control session slot.
-	active := g.cameraViewers.Add(1)
-	defer g.cameraViewers.Add(-1)
+	// Bound each feed independently so two wrists cannot displace a scene
+	// viewer. Don't use the GEM request lock or a realtime control slot.
+	viewers := &g.sceneViewers
+	if path == wristCameraPath {
+		viewers = &g.wristViewers
+	}
+	active := viewers.Add(1)
+	defer viewers.Add(-1)
 	if active > 2 {
 		http.Error(w, "Camera viewer limit reached.", http.StatusTooManyRequests)
 		return
@@ -51,7 +60,7 @@ func (g *gateway) sceneCamera(w http.ResponseWriter, r *http.Request) {
 	defer time.AfterFunc(time.Until(grant.ExpiresAt), cancel).Stop()
 
 	// Neither browser headers nor device cookies and errors cross the proxy.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://gem"+sceneCameraPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://gem"+path, nil)
 	if err != nil || ctx.Err() != nil {
 		http.Error(w, "Camera request expired.", http.StatusGatewayTimeout)
 		return

@@ -1,4 +1,4 @@
-"""Scene camera selection, V4L2 capture and HTTP fan-out without a device."""
+"""USB camera selection, V4L2 capture and HTTP fan-out without a device."""
 import asyncio
 from contextlib import nullcontext
 import os
@@ -12,9 +12,14 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from dora_arm import camera_stream, scene_camera
+from dora_arm.control import ControlGate
+from dora_arm.telemetry import Store
+from dora_arm.web import create_app
 
 
-CAMERA = Path('/dev/v4l/by-id/usb-EMEET_SmartCam_C950_A-video-index0')
+CAMERA = Path('/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._EMEET_SmartCam_C950_A260829001805219-video-index0')
+WRIST = Path('/dev/v4l/by-id/usb-Generic_DECXIN1___200901010001-video-index0')
+SCENE_PATH, WRIST_PATH = '/camera/scene.mjpg', '/camera/wrist.mjpg'
 JPEG = b'\xff\xd8test\xff\xd9'
 PART = b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 8\r\n\r\n' + JPEG + b'\r\n'
 
@@ -44,6 +49,36 @@ class CameraTests(unittest.TestCase):
             self.assertIsNone(scene_camera.device())
             os.environ['GEM_SCENE_CAMERA'] = '/dev/video6'
             self.assertEqual(scene_camera.device(), Path('/dev/video6'))
+
+    def test_wrist_selection_recognises_decxin1_and_ov5693_only_when_unique(self):
+        generic = Path('/dev/v4l/by-id/usb-UVC_1-video-index0')
+        other = Path('/dev/v4l/by-id/usb-OV5693_B-video-index0')
+        devices = [CAMERA, generic]
+        with (patch.object(scene_camera.sys, 'platform', 'linux'),
+              patch.dict(os.environ, GEM_SCENE_CAMERA='auto', GEM_WRIST_CAMERA='auto'),
+              patch.object(Path, 'glob', side_effect=lambda pattern: [p for p in devices if p.match(pattern)])):
+            self.assertEqual(scene_camera.device('scene'), CAMERA)
+            self.assertIsNone(scene_camera.device('wrist'))
+            devices.append(other)
+            self.assertEqual(scene_camera.device('wrist'), other)
+            devices.append(WRIST)
+            self.assertIsNone(scene_camera.device('wrist'))
+            devices[:] = [CAMERA, WRIST, Path(str(WRIST).replace('index0', 'index1'))]
+            self.assertEqual(scene_camera.device('wrist'), WRIST)
+            self.assertEqual(scene_camera.device('scene'), CAMERA)
+            devices[:] = [CAMERA]
+            self.assertIsNone(scene_camera.device('wrist'))
+            os.environ['GEM_WRIST_CAMERA'] = str(other)
+            self.assertEqual(scene_camera.device('wrist'), other)
+            os.environ['GEM_WRIST_CAMERA'] = 'off'
+            self.assertIsNone(scene_camera.device('wrist'))
+
+    def test_wrist_path_must_not_alias_scene_node(self):
+        with (patch.object(scene_camera.sys, 'platform', 'linux'),
+              patch.dict(os.environ, GEM_SCENE_CAMERA='/dev/video2', GEM_WRIST_CAMERA=str(CAMERA)),
+              patch.object(Path, 'resolve', return_value=Path('/dev/video2'))):
+            self.assertIsNone(scene_camera.device('wrist'))
+            self.assertEqual(scene_camera.device('scene'), Path('/dev/video2'))
 
     def test_capture_requeues_invalid_and_stale_buffers_and_always_stops(self):
         cam = scene_camera
@@ -88,19 +123,23 @@ class SceneStreamTests(unittest.IsolatedAsyncioTestCase):
             while not ready():
                 await asyncio.sleep(.01)
 
-    async def start(self, device=CAMERA):
-        self.device = self.enterContext(patch.object(scene_camera, 'device', return_value=device))
+    async def start(self, device=CAMERA, wrist=None):
+        self.devices = {'scene': device, 'wrist': wrist}
+        self.enterContext(patch.object(scene_camera, 'device', side_effect=self.devices.get))
         self.capture = self.enterContext(patch.object(scene_camera, 'capture', side_effect=self.frames))
         self.unplugged, self.closed = threading.Event(), threading.Event()
         app = web.Application()
         self.state = {}
-        self.stream = camera_stream.add_scene_route(app, self.state)
+        self.stream = camera_stream.add_camera_route(app, self.state, 'scene')
+        self.wrist = camera_stream.add_camera_route(app, self.state, 'wrist')
         self.client = TestClient(TestServer(app))
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
         self.origin = str(self.client.make_url('/')).rstrip('/')
         if device:
             await self.until(lambda: self.state.get('scene_camera'))
+        if wrist:
+            await self.until(lambda: self.state.get('wrist_camera'))
         self.capture.assert_not_called()
 
     def frames(self, path, stop):
@@ -112,19 +151,19 @@ class SceneStreamTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.closed.set()
 
-    async def get(self, headers=None):
+    async def get(self, headers=None, path=SCENE_PATH):
         if headers is None:
             headers = {'Origin': self.origin}
-        return await self.client.get(camera_stream.PATH, headers=headers)
+        return await self.client.get(path, headers=headers)
 
     async def test_rejects_foreign_and_unscoped_requests_before_capture(self):
         await self.start()
-        for headers in ({}, {'Origin': 'https://unrelated.example'}, {'Sec-Fetch-Site': 'cross-site'},
-                        {'Origin': self.origin, 'Sec-Fetch-Site': 'same-site'}):
-            self.assertEqual((await self.get(headers)).status, 403)
-        response = await self.client.get(camera_stream.PATH+'?device=other', headers={'Origin': self.origin})
-        self.assertEqual(response.status, 400)
-        self.assertEqual((await self.client.head(camera_stream.PATH)).status, 405)
+        for path in (SCENE_PATH, WRIST_PATH):
+            for headers in ({}, {'Origin': 'https://unrelated.example'}, {'Sec-Fetch-Site': 'cross-site'},
+                            {'Origin': self.origin, 'Sec-Fetch-Site': 'same-site'}):
+                self.assertEqual((await self.get(headers, path)).status, 403)
+            self.assertEqual((await self.get(path=path+'?device=other')).status, 400)
+            self.assertEqual((await self.client.head(path)).status, 405)
         self.capture.assert_not_called()
 
     async def test_absent_camera_is_not_advertised(self):
@@ -132,6 +171,54 @@ class SceneStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.get()).status, 404)
         self.assertFalse(self.state.get('scene_camera'))
         self.capture.assert_not_called()
+
+    async def test_wrist_capture_does_not_satisfy_scene_interlock(self):
+        await self.start(wrist=WRIST)
+        wrist = await self.get(path=WRIST_PATH)
+        self.assertEqual(await wrist.content.readexactly(len(PART)), PART)
+        self.assertTrue(self.wrist.live())
+        self.assertFalse(self.stream.live())
+        scene = await self.get()
+        self.assertEqual(await scene.content.readexactly(len(PART)), PART)
+        self.assertTrue(self.stream.live())
+        self.assertEqual([c.args[0] for c in self.capture.call_args_list], [WRIST, CAMERA])
+        scene.close()
+        await self.until(lambda: self.stream.task is None)
+        self.assertFalse(self.stream.live())
+        self.assertEqual(await wrist.content.readexactly(len(PART)), PART)
+        self.assertTrue(self.wrist.live())
+        wrist.close()
+
+    async def test_proxy_dashboard_receives_both_feeds_while_websocket_remains_live(self):
+        devices = {'scene': CAMERA, 'wrist': WRIST}
+        headers = {'Host': 'arm.proxy.example', 'Origin': 'https://arm.proxy.example'}
+
+        def frames(path, stop):
+            while not stop.wait(.01):
+                yield JPEG if path == CAMERA else JPEG.replace(b'test', b'hand')
+
+        store, gate = Store('boot', 'test'), ControlGate()
+        with (patch.object(scene_camera, 'device', side_effect=devices.get),
+              patch.object(scene_camera, 'capture', side_effect=frames),
+              patch.dict(os.environ, GEM_ARM_ADMIRAL='', GEM_ARM_DEMO='', GEM_ARM_TOKEN_FILE='/nonexistent')):
+            async with TestClient(TestServer(create_app(store, gate))) as client:
+                await self.until(lambda: store.gem.get('scene_camera') and store.gem.get('wrist_camera'))
+                ws = await client.ws_connect('/ws', headers=headers)
+                state = (await ws.receive_json())['state']['gem']
+                self.assertTrue(state['scene_camera'] and state['wrist_camera'])
+                scene, wrist = await asyncio.gather(*(client.get(path, headers=headers)
+                                                      for path in (SCENE_PATH, WRIST_PATH)))
+                self.assertEqual(await scene.content.readexactly(len(PART)), PART)
+                self.assertEqual(await wrist.content.readexactly(len(PART)), PART.replace(b'test', b'hand'))
+                await ws.send_json({'type': 'ping', 'nonce': 123})
+                async with asyncio.timeout(2):
+                    while (reply := await ws.receive_json())['type'] != 'pong':
+                        pass
+                self.assertEqual(reply['nonce'], 123)
+                self.assertIsNone(gate.latest())
+                scene.close()
+                wrist.close()
+                await ws.close()
 
     async def test_two_readers_share_capture_until_last_disconnect_and_can_reopen(self):
         await self.start()
@@ -171,7 +258,7 @@ class SceneStreamTests(unittest.IsolatedAsyncioTestCase):
         await response.read()
         self.assertTrue(response.content.at_eof())
         self.assertTrue(self.closed.is_set())
-        self.device.return_value = None
+        self.devices['scene'] = None
         self.assertEqual((await self.get()).status, 503)
         self.assertTrue(self.state['scene_camera'])
 

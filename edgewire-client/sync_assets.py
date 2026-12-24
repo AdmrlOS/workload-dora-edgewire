@@ -6,7 +6,7 @@ Use --check in CI; use --destination to stage a build without changing source.
 import argparse
 from pathlib import Path
 
-NAMES = ('index.html', 'app.js', 'recording.js', 'auth-ui.js', 'datagram-transport.js', 'arm-gl.js', 'gem.bin', 'gem-credits.txt', 'cameras.js', 'fulfilment.js', 'gem-policy.js', 'arm-motors.js', 'arm-encoders.js', 'gem-handoff.js', 'style.css', 'foxglove.html', 'foxglove-client.js', 'dora-logo.svg', 'admiral-logo-ink.svg', 'admiral-icon.svg', 'Archivo.woff2', 'IBMPlexMono-Regular.woff2', 'paper-tile.webp')
+NAMES = ('index.html', 'app.js', 'recording.js', 'auth-ui.js', 'datagram-transport.js', 'arm-gl.js', 'gem.bin', 'gem-credits.txt', 'cameras.js', 'fulfilment.js', 'gem-policy.js', 'teleop.js', 'arm-motors.js', 'arm-encoders.js', 'gem-handoff.js', 'style.css', 'foxglove.html', 'foxglove-client.js', 'dora-logo.svg', 'admiral-logo-ink.svg', 'admiral-icon.svg', 'Archivo.woff2', 'IBMPlexMono-Regular.woff2', 'paper-tile.webp')
 
 def sync(destination, check=False):
     root = Path(__file__).resolve().parent.parent

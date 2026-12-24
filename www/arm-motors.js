@@ -14,14 +14,22 @@
 
   function report(message){notice.hidden=!message;notice.textContent=message||'';}
   function cancel(){pending=null;drag=null;}
+  let cancelled=0;
+  function invalidate(){
+    cancelled++;
+    cancel();
+    const dialog=$('motor-confirm');
+    if(dialog.open)dialog.close('');
+  }
+  window.invalidateMotorStart=invalidate;
   // window.confirm() would freeze the page: the camera times out behind it and
   // the feedback waiting afterwards is too old for the device to accept.
   function ask(question,action){
-    const dialog=$('motor-confirm'),viewer=accessFor(current?.gem?.arm);
+    const dialog=$('motor-confirm'),viewer=accessFor(current?.gem?.arm),generation=cancelled;
     $('motor-question').textContent=question;
     dialog.returnValue='';
     dialog.onclose=()=>{
-      if(dialog.returnValue!=='yes')return;
+      if(generation!==cancelled||dialog.returnValue!=='yes')return;
       if(accessFor(current?.gem?.arm)!==viewer)return report(reconnect);
       action();
     };
@@ -29,7 +37,7 @@
   }
   const reconnect='Reconnect the Admiral viewer.';
   // A challenge rotates on every report. Access belongs to the viewer session,
-  // and even a delayed unlock reply must not transfer it to another viewer.
+  // and a delayed command must not transfer it to another viewer.
   function accessFor(arm){
     const managed=arm?.admiral===true&&!arm.demo;
     // Without a gateway the page comes straight from the device, for example
@@ -42,9 +50,10 @@
       cancel();access=null;motorToken='';$('motors-token').value='';
     }
     if(available&&!access)access={boot,managed,demo:arm.demo,client:id,
-      session:managed?session:null,open:arm.demo};
+      session:managed?session:null,open:arm.demo||managed};
     return access;
   }
+  window.motorAccess=accessFor;
   const wait=ms=>new Promise(done=>setTimeout(done,ms));
   const moving=action=>['move','hold','mirror','park'].includes(action);
   const marking=action=>action==='teach'||action==='clear_limits';
@@ -72,7 +81,7 @@
     if(!arm.demo&&!(arm.can.present&&arm.sts.present))return 'Plug in both motor adapters.';
     return '';
   }
-  const phases={joining:'Moving to the simulated pose',mirroring:'Mirroring the simulator',
+  const phases={manual:'Manual control',joining:'Moving to the simulated pose',mirroring:'Mirroring the simulator',
     holding:'Holding still',parking:'Parking',parked:'Parked'};
   // The panel is drawn ten times a second. Leave unchanged labels alone.
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
@@ -89,7 +98,7 @@
     $('motors-submit').disabled=true;
     report('');
     try{
-      const initialBoot=boot,arm=current?.gem?.arm,initialFeedback=arm?.feedback_ms;
+      const initialBoot=boot,generation=cancelled,arm=current?.gem?.arm,initialFeedback=arm?.feedback_ms;
       const viewer=accessFor(arm);
       if(!viewer||!viewer.open&&action!=='unlock')throw Error(reconnect);
       if(!arm?.demo&&(marking(action)||action==='mirror'||action==='hold')){
@@ -117,6 +126,7 @@
       const request={op:'arm',boot:initialBoot,client:viewer.client,bus,action,feedback_ms:current?.gem?.arm?.feedback_ms,...fields};
       for(const until=performance.now()+(release?180:3000);;){
         if(accessFor(current?.gem?.arm)!==viewer)throw Error(reconnect);
+        if(generation!==cancelled)throw Error('Command cancelled.');
         if(viewer.managed){
           request.session=viewer.session;
           request.freshness_token=token;
@@ -156,6 +166,7 @@
   }
 
   function stopMirror(){
+    invalidate();
     // The live channel is not held up by another request, such as a plan.
     const abort=()=>window.send({type:'gem_stop',run_id:'arm'});
     abort();setTimeout(abort,60);setTimeout(abort,150);
@@ -167,10 +178,15 @@
     if(copying(arm))return stopMirror();
     if($('mirror-start').disabled||mirrorBlock(arm))return;
     const start=()=>send(null,'mirror',{session});
-    if(arm.mirror.running||arm.demo)return start();
-    ask('The real arm will copy the simulator at full speed. Is the space around it clear and the power cutoff in reach?',start);
+    if(arm.demo)return start();
+    ask('The arm will move to the current simulator pose and follow subsequent tasks. Check the whole path and keep the power cutoff in reach. Start mirroring?',start);
   };
-  $('mirror-park').onclick=()=>send(null,'park');
+  $('mirror-park').onclick=()=>{
+    if($('mirror-park').disabled)return;
+    const park=()=>send(null,'park');
+    if(current.gem.arm.demo)return park();
+    ask('Park closes the jaws, folds the arm and releases torque except at the elbow. Check the path and keep the cutoff in reach. Park now?',park);
+  };
 
   const guideTitle=el('b');
   const guide=el('p',{className:'note',hidden:true},guideTitle,
@@ -295,7 +311,7 @@
     if(managed)text($('motors-access'),viewer?'Motor controls use your signed-in Admiral session.':'Use the signed-in Admiral viewer.');
     $('motors-prompt').hidden=$('motors-unlock').hidden=open||!viewer;
     $('motors-token').disabled=$('motors-token').hidden=managed;
-    text($('motors-submit'),managed?(sending==='unlock'?'Opening…':'Open motor controls'):'Unlock');
+    text($('motors-submit'),'Unlock');
     $('motors-submit').disabled=!!sending||!viewer;
     $('motor-mirror').hidden=!open||!arm.mirror;
     busBox.hidden=!open;
@@ -307,9 +323,9 @@
     if(mirror){
       const start=$('mirror-start'),copy=copying(arm),block=copy?'':mirrorBlock(arm);
       text(start,copy?'Stop':mirror.running?'Resume':'Mirror the simulator');
-      start.disabled=!copy&&(!live||!!sending||!!block||phase==='parking');
+      start.disabled=!copy&&(!live||!!sending||!!block||phase==='parking'||phase==='manual'||!!mirror.gesture);
       $('mirror-park').hidden=!mirror.running||phase==='parking';
-      $('mirror-park').disabled=!!sending;
+      $('mirror-park').disabled=!live||!!sending||phase==='manual'||!!mirror.gesture;
       text($('mirror-status'),mirror.note||mirror.state?.note||(phase?phases[phase]+(mirror.state.blocked?' · keeping clear of the post':''):
         sending==='mirror'?'Starting…':block));
       if(mirror.running)manual=false;
@@ -394,13 +410,13 @@
   $('motors-unlock').onsubmit=async e=>{
     e.preventDefault();
     const viewer=accessFor(current?.gem?.arm);
-    if(sending||!viewer||viewer.open)return;
+    if(sending||!viewer||viewer.managed||viewer.open)return;
     motorToken=viewer.managed?'':$('motors-token').value.trim();
     $('motors-token').value='';
     if(!await send(null,'unlock'))motorToken='';
   };
-  addEventListener('keydown',e=>{if(e.key==='Escape')cancel();});
-  addEventListener('blur',cancel);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel();});
+  addEventListener('keydown',e=>{if(e.key==='Escape')invalidate();});
+  addEventListener('blur',invalidate);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)invalidate();});
   setInterval(render,100);
 })();

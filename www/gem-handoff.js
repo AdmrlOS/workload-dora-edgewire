@@ -8,26 +8,39 @@
   const axes = ['Shoulder pitch', 'Shoulder roll', 'Upper arm twist', 'Elbow',
     'Forearm twist', 'Wrist pitch', 'Wrist roll'];
   const order = [...axes.map((_, i) => 'joint_' + (i+1) + '.pos'), 'gripper.pos'];
-  const feeds = ['head', 'wrist'];
+  const cameras = ['head', 'wrist'];
+  const dashboard = typeof feeds !== 'undefined';
   const equipment = {head: 'EMEET C950', wrist: 'OV5693'};
   const models = {act: 'ACT', xvla: 'X-VLA'};
   // Both models share the original observation profile and native units.
   const version = 'gem-act-shadow-v1';
   const id = name => root.querySelector('#gh-' + name);
+  const usb = () => dashboard && id('source').value !== 'forwarded';
+  const livePose = () => dashboard && id('source').value === 'usb';
   const button = (key, text, primary = false) =>
     '<button type="button" id="gh-' + key + '" class="' + (primary ? 'primary' : 'quiet') + '">' + text + '</button>';
 
   root.innerHTML = `
     <details class="joint-details" id="gh-setup">
-      <summary><span>SHADOW ONLY</span>Physical GEM setup</summary>
-      <p class="note">Test ACT or X-VLA with one stationary pose from your arm. A prediction here sends no motor commands.</p>
+      <summary><span>PREVIEW ONLY</span>Test ACT or X-VLA with real cameras</summary>
+      <p class="note">Take one pair of images with the arm stationary. The Jetson can predict a pose without moving the arm.</p>
       <div id="gh-columns">
         <div>
-          <p class="eyebrow">01 / Camera mapping</p>
-          ${feeds.map(name => `<label>${name === 'head' ? 'Bench' : 'Wrist'} · ${equipment[name]}
-            <input id="gh-${name}" type="text" autocomplete="off" spellcheck="false" placeholder="Virtual"></label>`).join('')}
-          <div class="view-modes">${button('apply', 'Use MJPEG feeds')}${button('virtual', 'Restore virtual')}${button('auto', 'Auto camera')}</div>
-          <p class="note">Use forwarded .mjpg or .mjpeg URLs. Blank feeds stay virtual. Auto camera uses the device’s scene camera when available and a virtual wrist. Changing feeds reloads the dashboard.</p>
+          <p class="eyebrow">01 / Observation</p>
+          <label id="gh-source-label">Cameras and pose
+            <select id="gh-source">
+              <option value="usb">USB cameras and live encoders</option>
+              <option value="manual">USB cameras and typed pose</option>
+              <option value="forwarded">Forwarded MJPEG URLs and typed pose</option>
+            </select>
+          </label>
+          <p class="note" id="gh-usb">Use the live scene and PincOpen wrist views. Preview takes a 640 × 480 centre crop from each view. The cameras are not synchronised.</p>
+          <div id="gh-forwarded">
+            ${cameras.map(name => `<label>${name === 'head' ? 'Scene' : 'Wrist'} · ${equipment[name]}
+              <input id="gh-${name}" type="text" autocomplete="off" spellcheck="false" placeholder="Camera URL"></label>`).join('')}
+            <p class="note">Use two .mjpg or .mjpeg feeds at 640 × 480 and 30 fps. Changing dashboard feeds reloads the page.</p>
+            <div class="view-modes">${button('apply', 'Use MJPEG feeds')}${button('virtual', 'Restore virtual')}${button('auto', 'Auto cameras')}</div>
+          </div>
           <details id="gh-map">
             <summary>Joint directions and offsets</summary>
             <p class="note">Model angle = direction × measured degrees + offset. Start with your calibrated follower readings. The defaults assume matching axes.</p>
@@ -58,10 +71,10 @@
           <p class="note">Both models predict at 30 Hz. X-VLA uses the fixed instruction “stack blocks three”. Only the first prediction is shown.</p>
           <label for="gh-sample">J1–J7 in degrees · gripper 0–100</label>
           <textarea id="gh-sample" spellcheck="false" autocomplete="off" rows="3" maxlength="4096" placeholder="Paste eight numbers or a named LeRobot observation"></textarea>
-          <p class="note">Use joint_1.pos through joint_7.pos, then gripper.pos. Keep the arm stationary while capturing both 640 × 480 feeds at 30 fps. Browser captures have no hardware time sync.</p>
+          <p class="note" id="gh-pose-help"></p>
           <div class="view-modes">${button('preview', 'Preview real pair', true)}${button('clear', 'Clear sample')}</div>
           <div id="gh-review" hidden>
-            <div id="gh-pair">${feeds.map(name => `<div><canvas id="gh-${name}-image" width="640" height="480" aria-label="${name} snapshot"></canvas><span class="eyebrow">${name}</span></div>`).join('')}</div>
+            <div id="gh-pair">${cameras.map(name => `<div><canvas id="gh-${name}-image" width="640" height="480" aria-label="${name} snapshot"></canvas><span class="eyebrow">${name === 'head' ? 'Scene' : 'Wrist'}</span></div>`).join('')}</div>
             <p class="note" id="gh-mapped"></p>
             <label><input type="checkbox" id="gh-confirm" autocomplete="off"> I verified the pose, calibration and both views. Send this sample only to the connected Jetson.</label>
             <div class="view-modes">${button('predict', 'Predict once on Jetson', true)}</div>
@@ -106,14 +119,14 @@
     id('result').textContent = id('mapped').textContent = '';
     id('confirm').checked = false;
     id('predict').disabled = true;
-    for (const name of feeds) id(name+'-image').getContext('2d').clearRect(0,0,640,480);
+    for (const name of cameras) id(name+'-image').getContext('2d').clearRect(0,0,640,480);
     status('');
   }
   root.addEventListener('input', event => {
     if (event.target !== id('confirm') && event.target !== id('file')) invalidate();
   });
-  // Operator shortcuts elsewhere on the page must not react to setup keys.
-  root.addEventListener('keydown', event => event.stopPropagation());
+  // Typing a pose must never jog the arm. Escape still reaches Stop & hold.
+  root.addEventListener('keydown', event => { if (event.key !== 'Escape') event.stopPropagation(); });
   id('clear').onclick = () => { id('sample').value = ''; invalidate(); };
   id('confirm').onchange = () => { id('predict').disabled = !staged || busy || !id('confirm').checked; };
   id('predict').disabled = true;
@@ -131,7 +144,7 @@
     const g = p.gripper;
     requireValue(inRange(g?.at_zero,0,100) && inRange(g?.at_hundred,0,100) && g.at_zero !== g.at_hundred,
       'Gripper endpoints must be distinct readings from 0 to 100.');
-    for (const name of feeds) {
+    for (const name of cameras) {
       const camera = p.cameras?.[name];
       requireValue(camera?.width === 640 && camera.height === 480 && camera.fps === 30 &&
         camera.model === equipment[name], 'This profile requires the GEM camera mapping at 640 × 480 and 30 fps.');
@@ -145,22 +158,40 @@
     return p;
   }
   function profile() {
-    const cameras = {};
-    for (const name of feeds) cameras[name] = {model:equipment[name], width:640, height:480, fps:30, url:id(name).value.trim()};
-    return checkProfile({version, order, cameras, signs:axes.map((_,i)=>Number(id('sign'+i).value)),
+    const mapping = {};
+    for (const name of cameras) mapping[name] = {model:equipment[name], width:640, height:480, fps:30,
+      url:usb() ? '' : id(name).value.trim()};
+    return checkProfile({version, order, cameras:mapping, signs:axes.map((_,i)=>Number(id('sign'+i).value)),
       offsets_deg:axes.map((_,i)=>id('offset'+i).valueAsNumber),
       gripper:{at_zero:id('zero').valueAsNumber, at_hundred:id('full').valueAsNumber}});
   }
   function restore(p) {
     checkProfile(p);
     invalidate();
-    for (const name of feeds) id(name).value = p.cameras[name].url;
+    for (const name of cameras) id(name).value = p.cameras[name].url;
+    id('source').value = dashboard && cameras.every(name => !p.cameras[name].url) ? 'usb' : 'forwarded';
+    showSource();
     axes.forEach((_,i) => { id('sign'+i).value = p.signs[i]; id('offset'+i).value = p.offsets_deg[i]; });
     id('zero').value = p.gripper.at_zero;
     id('full').value = p.gripper.at_hundred;
   }
 
   const query = new URLSearchParams(location.search);
+  function showSource() {
+    id('source-label').hidden = !dashboard;
+    id('usb').hidden = !usb();
+    id('forwarded').hidden = usb();
+    const sample = id('sample');
+    if (sample.readOnly && !livePose()) sample.value = '';
+    sample.readOnly = livePose();
+    sample.placeholder = livePose() ? 'Preview to read the arm' : 'Paste eight numbers or a named LeRobot observation';
+    id('pose-help').textContent = livePose()
+      ? 'Preview reads all seven encoders and the jaw gap. A 60 mm opening maps to 100%. Review directions and offsets before sending.'
+      : 'Use joint_1.pos through joint_7.pos, then gripper.pos. Supply all eight measured values.';
+  }
+  id('source').value = dashboard && !cameras.some(name => query.has(name)) ? 'usb' : 'forwarded';
+  id('source').onchange = showSource;
+  showSource();
   id('head').value = query.get('head') ?? 'http://127.0.0.1:18083/stream.mjpg';
   id('wrist').value = query.get('wrist') ?? 'http://127.0.0.1:18082/stream.mjpg';
   try {
@@ -168,7 +199,7 @@
     sessionStorage.removeItem(version);
     if (saved) {
       const p = checkProfile(JSON.parse(saved));
-      if (feeds.every(name => (query.get(name)||'') === p.cameras[name].url)) {
+      if (cameras.every(name => (query.get(name)||'') === p.cameras[name].url)) {
         restore(p);
         id('setup').open = true;
       }
@@ -180,7 +211,7 @@
     const p = mode === 'apply' ? profile() : null;
     if (mode === 'auto' || p?.cameras.head.url) url.searchParams.delete('scene');
     else url.searchParams.set('scene', 'virtual');
-    for (const name of feeds) {
+    for (const name of cameras) {
       if (p?.cameras[name].url) url.searchParams.set(name, p.cameras[name].url);
       else url.searchParams.delete(name);
     }
@@ -241,6 +272,71 @@
     return q.slice(0,7).map(v=>v.toFixed(1)+'°').join('  ')+'  ·  '+q[7].toFixed(1)+'%';
   }
 
+  function liveSession() {
+    if (datagramConfig?.auth_mode !== 'local' || datagramConfig.development_udp ||
+        routeFrame?.mode !== 'webtransport-edgewire' || !routeFrame.authenticated ||
+        !routeFrame.forward_running || !(performance.now()-routeAt < 1500) ||
+        !session || !boot || !simulationLive()) return null;
+    return JSON.stringify([datagramConfig.device_id, boot, session]);
+  }
+
+  // Both policies use degrees and a 0–100 opening. The mirror has already
+  // converted the PincOpen crank encoder into pad separation (0–60 mm).
+  function readArm() {
+    const arm = current?.gem?.arm, mirror = arm?.mirror, state = mirror?.state;
+    requireValue(arm?.admiral && arm.demo === false && mirror?.running && state &&
+      ['mirroring','holding'].includes(state.phase) && !state.note && !state.gesture &&
+      Number.isSafeInteger(state.sampled_ms) && inRange(arm.feedback_ms-state.sampled_ms,0,249) &&
+      Array.isArray(state.actual) && state.actual.length === 7 && state.actual.every(Number.isFinite) &&
+      inRange(state.gap_mm,0,60), 'Wait for fresh physical encoder readings or choose a typed pose.');
+    return state;
+  }
+
+  async function capturePose(scope, pending) {
+    const first = readArm(), deadline = performance.now()+600;
+    // A fresh simulator tick alone does not establish that hardware feedback
+    // is advancing. Check a second encoder report from the same viewer.
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      if (pending !== generation) return;
+      requireValue(scope === liveSession(), 'The Admiral session changed. Preview again.');
+      requireValue(performance.now() < deadline, 'Wait for fresh physical encoder readings.');
+      const next = readArm();
+      if (next.sampled_ms <= first.sampled_ms) continue;
+      requireValue(next.actual.every((value,i) => Math.abs(value-first.actual[i]) <= .5) &&
+        Math.abs(next.gap_mm-first.gap_mm) <= .5, 'Wait for the arm to stop before capturing the camera pair.');
+      const percent = Number((100*next.gap_mm/60).toFixed(2));
+      id('sample').value = [...next.actual, percent].join(' ');
+      return;
+    }
+  }
+
+  // Copy the two current USB frames in the same browser turn. Never open a
+  // second stream or substitute a simulator renderer for either missing view.
+  function usbFrames() {
+    const arm = current?.gem?.arm;
+    requireValue(!current?.gem?.active && !held && !window.teleop?.engaged && !arm?.mirror?.state?.gesture &&
+      !['joining','parking','manual'].includes(arm?.mirror?.state?.phase) &&
+      ![arm?.sts, arm?.can].some(bus=>bus?.units?.some(unit=>unit.moving)),
+      'Wait for the arm to stop before capturing the camera pair.');
+    const frames = cameras.map(name => {
+      const feed = feeds[name];
+      requireValue(feed?.sceneLive() && feed.scene?.width && feed.scene?.height &&
+        inRange(performance.now()-feed.sceneReceived,0,500),
+        'Wait for a live USB '+(name === 'head' ? 'scene' : 'wrist')+' camera.');
+      return feed.scene;
+    });
+    requireValue(frames[0] !== frames[1], 'Two distinct USB cameras are required.');
+    return frames;
+  }
+
+  function drawSnapshot(canvas, source) {
+    // Keep the model's 4:3 aspect ratio when the UVC stream is widescreen.
+    const w = source.naturalWidth || source.width, h = source.naturalHeight || source.height;
+    const width = Math.min(w,h*4/3), height = Math.min(h,w*3/4);
+    canvas.getContext('2d').drawImage(source,(w-width)/2,(h-height)/2,width,height,0,0,640,480);
+  }
+
   // A fresh, anonymous image is needed to copy pixels from a forwarded origin.
   // Display-only <img> elements, stale canvases and virtual feeds are never read.
   function loadCamera(name, image, source) {
@@ -273,36 +369,49 @@
   action('preview', async () => {
     if (busy) return;
     invalidate();
-    const p = profile(), positions = measured(p), model = id('model').value;
+    const p = profile(), model = id('model').value;
     requireValue(Object.hasOwn(models, model), 'Select ACT or X-VLA.');
-    requireValue(feeds.every(name=>p.cameras[name].url), 'Both real camera feeds are required.');
+    const native = usb(), scope = native ? liveSession() : null;
+    if (native) requireValue(scope, 'Use the signed-in EdgeWire gateway (make run) for a verified Admiral session.');
+    else requireValue(cameras.every(name=>p.cameras[name].url), 'Both real camera feeds are required.');
     const pending = generation;
-    const images = feeds.map(()=>new Image());
+    let images;
     busy = id('preview').disabled = true;
     status('Reading both cameras locally…');
     try {
-      await Promise.all(feeds.map((name,i)=>loadCamera(name,images[i],p.cameras[name].url)));
+      if (livePose()) {
+        id('sample').value = '';
+        await capturePose(scope, pending);
+        if (pending !== generation) return;
+      }
+      const positions = measured(p);
+      images = native ? usbFrames() : cameras.map(()=>new Image());
+      if (!native) await Promise.all(cameras.map((name,i)=>loadCamera(name,images[i],p.cameras[name].url)));
       if (pending !== generation) return;
       const pair = {model, positions};
-      for (const [i,name] of feeds.entries()) {
+      for (const [i,name] of cameras.entries()) {
         const canvas = id(name+'-image');
-        canvas.getContext('2d').drawImage(images[i],0,0);
+        drawSnapshot(canvas, images[i]);
         pair[name] = canvas.toDataURL('image/jpeg', .9).split(',')[1];
         requireValue(pair[name], 'No frame available from '+name+'.');
       }
-      staged = pair;
+      staged = {pair, scope};
       id('mapped').textContent = models[model]+' input · '+display(positions);
       id('review').hidden = false;
       status('Local preview only. Review the two images before sending.');
     } finally {
-      images.forEach(image=>image.removeAttribute('src'));
+      if (!native) images?.forEach(image=>image.removeAttribute('src'));
       busy = id('preview').disabled = false;
     }
   });
   action('predict', async () => {
     if (busy || !staged || !id('confirm').checked) return;
     requireValue(typeof window.gemShadowPredict === 'function', 'Connect to the Jetson for this prediction.');
-    const request = staged, pending = generation;
+    if (staged.scope && staged.scope !== liveSession()) {
+      invalidate();
+      throw Error('The Admiral session changed. Preview the camera pair again.');
+    }
+    const request = staged.pair, pending = generation;
     staged = null;
     id('confirm').checked = false;
     busy = id('preview').disabled = id('predict').disabled = true;

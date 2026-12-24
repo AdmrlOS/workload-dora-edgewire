@@ -132,3 +132,92 @@ console.log('GEM joints, optical frames, wrist tracking, tray coverage and resol
     assert(x>0&&x<320&&y>0&&y<180,'Keep the raised arm and foot of the stand in view');
   }
 }
+
+// Run the real USB preview handler with a pair of decoded camera canvases.
+// No Image, network or motion APIs are available in this context.
+(async()=>{
+  const elements={},sent=[];
+  const ui=name=>elements[name]??={
+    style:{},value:name.startsWith('sign')?'1':name==='model'?'xvla':'',
+    valueAsNumber:name==='full'?100:0,
+    getContext(){return {clearRect:()=>this.draw=null,drawImage:(...args)=>this.draw=args};},
+    toDataURL(){return 'data:image/jpeg;base64,'+this.draw[0].jpeg;}
+  };
+  const root={querySelector:key=>ui(key.slice(4)),querySelectorAll:()=>[],addEventListener(){}};
+  const feed=(jpeg,width,height)=>({scene:{jpeg,width,height},live:true,sceneReceived:480,sceneLive(){return this.live;}});
+  const feeds={head:feed('scene',1280,720),wrist:feed('hand',640,480)};
+  const mirror={running:true,state:{phase:'holding',sampled_ms:980,gap_mm:30,actual:[1,2,3,4,5,6,7]}};
+  const arm={admiral:true,demo:false,feedback_ms:1000,mirror};
+  let now=500, advancing=true, delta=0;
+  const page=vm.createContext({
+    document:{getElementById:()=>root},location:{search:''},URLSearchParams,feeds,
+    routeFrame:{mode:'webtransport-edgewire',authenticated:false,forward_running:true},
+    datagramConfig:{auth_mode:'local',device_id:'orin'},session:'viewer',boot:'a',
+    current:{gem:{arm}},held:false,simulationLive:()=>true,performance:{now:()=>now},routeAt:400,
+    setTimeout(fn,ms){
+      now+=ms;
+      if(advancing){
+        arm.feedback_ms+=100;
+        mirror.state={...mirror.state,sampled_ms:arm.feedback_ms-20,gap_mm:mirror.state.gap_mm+delta};
+        feeds.head.sceneReceived=feeds.wrist.sceneReceived=now;
+      }
+      fn();
+    },
+    window:{async gemShadowPredict(pair){sent.push(pair);return {target:pair.positions};}}
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/../www/gem-handoff.js','utf8'),page);
+  assert.equal(ui('source').value,'usb');
+  const preview=()=>ui('preview').onclick();
+  const confirm=()=>{ui('confirm').checked=true;ui('confirm').onchange();};
+  await preview();
+  assert.match(ui('status').textContent,/verified Admiral/);
+  page.routeFrame.authenticated=true;
+  advancing=false;
+  await preview();
+  assert.match(ui('status').textContent,/fresh physical encoder/);
+  advancing=true;
+  arm.demo=true;
+  await preview();
+  assert.match(ui('status').textContent,/fresh physical encoder/);
+  arm.demo=false;
+  ui('source').value='manual';
+  ui('source').onchange();
+  ui('sample').value='1 2 3 4';
+  await preview();
+  assert.match(ui('status').textContent,/eight measured/);
+  ui('sample').value='1 2 3 4 5 6 7 80';
+  await preview();
+  assert.match(ui('status').textContent,/live USB scene/,'Old camera frames expire before the display timeout');
+  ui('source').value='usb';
+  ui('source').onchange();
+  feeds.wrist.live=false;
+  await preview();
+  assert.match(ui('status').textContent,/live USB wrist/);
+  feeds.wrist.live=true;
+  delta=3;
+  await preview();
+  assert.match(ui('status').textContent,/arm to stop/);
+  assert.equal(ui('review').hidden,true);
+  delta=0;
+  mirror.state.gap_mm=30;
+  await preview();
+  assert.equal(ui('sample').value,'1 2 3 4 5 6 7 50');
+  assert.equal(ui('sample').readOnly,true);
+  assert.deepEqual(ui('head-image').draw,[feeds.head.scene,160,0,960,720,0,0,640,480]);
+  assert.deepEqual(ui('wrist-image').draw,[feeds.wrist.scene,0,0,640,480,0,0,640,480]);
+  assert.equal(ui('predict').disabled,true);
+  await ui('predict').onclick();
+  confirm();
+  page.session='new-viewer';
+  await ui('predict').onclick();
+  assert.match(ui('status').textContent,/session changed/);
+  assert.equal(sent.length,0);
+  await preview();
+  confirm();
+  await ui('predict').onclick();
+  await ui('predict').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)),[
+    {head:'scene',wrist:'hand',positions:[1,2,3,4,5,6,7,50],model:'xvla'}
+  ]);
+  console.log('Live USB preview, measured pose, session binding and single-use prediction passed.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

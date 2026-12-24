@@ -1,7 +1,7 @@
 """Operator access to the physical arm's motors, one child process per connected bus.
 
-Only requests from the dashboard's motor panel reach this module. The simulated
-arm moves the motors only while the operator has the mirror switched on.
+Manual gestures and explicit simulator mirroring share the calibrated worker.
+Only one source can drive it at a time.
 """
 import asyncio
 from collections import deque
@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 import time
 
+from .control import GESTURE, MANUAL_TIMEOUT
 from .serial_port import find
 
 TOKEN_FILE = '/admrl/secrets/gem-arm-token'
@@ -165,8 +166,9 @@ class MirrorLink:
     were sampled, or None while there is no pose to copy. The arm then waits.
     watching() is false once the operator who started it has gone or lost control.
     """
-    def __init__(self, demo, source, watching):
+    def __init__(self, demo, source, watching, manual_feed, exited):
         self.demo, self.source, self.watching = demo, source, watching
+        self.direct, self.manual_feed, self.exited = False, manual_feed, exited
         self.process = self.tasks = None
         self.state, self.note = None, ''
 
@@ -178,7 +180,7 @@ class MirrorLink:
         ready = asyncio.get_running_loop().create_future()
         self.note = ''
         self.process = await asyncio.create_subprocess_exec(
-            sys.executable, '-m', 'dora_arm.mirror', *paths,
+            sys.executable, '-m', 'dora_arm.mirror', *paths, '--hold',
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             env=dict(PYTHONPATH=str(Path(__file__).resolve().parents[1]), PYTHONDONTWRITEBYTECODE='1'))
         self.tasks = asyncio.gather(self._read(self.process, ready), self._feed(self.process))
@@ -198,6 +200,12 @@ class MirrorLink:
     async def _feed(self, process):
         sent = None
         while self.process is process:
+            if self.direct:
+                # No simulator poses are forwarded in direct mode, including
+                # before the first target and after a release.
+                self.manual_feed()
+                await asyncio.sleep(FEED_SECONDS)
+                continue
             if self.state and self.state['phase'] in ('joining', 'mirroring') and not self.watching():
                 self.note = 'The dashboard disconnected or lost control. The arm is holding.'
                 self.tell(do='hold')
@@ -225,6 +233,7 @@ class MirrorLink:
             await process.wait()
             if self.process is process:
                 self.process, self.state, self.note = None, None, note
+                self.exited()
             if not ready.done():
                 ready.set_result(None)
 
@@ -236,7 +245,7 @@ class MirrorLink:
 
 
 class Arm:
-    def __init__(self, state, source, seen, *, has_realtime=False):
+    def __init__(self, state, source, seen, *, has_realtime=False, gate=None, manual_check=None):
         self.seen, self.session = seen, None
         self.demo = bool(os.getenv('GEM_ARM_DEMO'))
         self.token = None if self.demo else read_token(os.getenv('GEM_ARM_TOKEN_FILE', TOKEN_FILE))
@@ -245,7 +254,13 @@ class Arm:
         self.admiral = (has_realtime and not self.demo and os.getenv('GEM_ARM_ADMIRAL') == '1')
         self.can_mirror = self.demo or self.admiral and os.getenv('GEM_ARM_RECORDED') == MIRROR_PROFILE
         self.starting = asyncio.Lock()
-        self.mirror = MirrorLink(self.demo, source, lambda: self.seen(self.session))
+        self.gate, self.manual_check = gate, manual_check
+        self.gesture, self.wrist = None, False
+        self.used_gestures = set()
+        self.last_halt_ms = self.last_mirror_ms = -1
+        self.stops = 0
+        self.mirror = MirrorLink(self.demo, source, lambda: self.seen(self.session),
+                                 self._manual_feed, self._end_manual)
         self.enabled = self.demo or self.admiral or bool(self.token)
         self.buses = {name: Bus(name, self.demo) for name in NAMES}
         self.owner, self.until = None, 0
@@ -257,9 +272,11 @@ class Arm:
         # The browser echoes a recent sample. A delayed HTTP request must not
         # acquire a new lifetime simply by reaching the motor worker.
         stamp = time.monotonic_ns() // 1_000_000
-        self.samples.append(stamp)
+        if stamp > self.last_halt_ms:  # never reissue a stamp within the same millisecond as Stop
+            self.samples.append(stamp)
         buses = {k: b.snapshot() for k, b in self.buses.items()}
         mirror = dict(running=self.mirror.running, note=self.mirror.note,
+                      manual=self.manual_check is not None, gesture=self.gesture,
                       state=self.mirror.state if self.mirror.running else None) if self.can_mirror else None
         self.state['arm'] = dict(demo=self.demo, admiral=self.admiral, feedback_ms=stamp,
                                  mirror=mirror, **buses) if self.enabled else None
@@ -300,19 +317,126 @@ class Arm:
 
     def halt(self):
         """Stop the arm where it is. Also used by the live stop message."""
+        self.stops += 1
+        self.last_halt_ms = time.monotonic_ns() // 1_000_000
         self.samples.clear()
+        self._end_manual()
         self.mirror.tell(do='hold')
+
+    def _end_manual(self):
+        if self.gesture:
+            self.gate.end_manual(self.session)
+            self.gesture = None
+            # A delayed simulator request must not take over at release.
+            self.last_mirror_ms = time.monotonic_ns() // 1_000_000
+
+    def _measured(self):
+        state = self.mirror.state
+        if not state or not 0 <= time.monotonic()-state['sampled_ms']/1000 < MANUAL_TIMEOUT:
+            raise ValueError('Wait for fresh measured joint feedback.')
+        return state
+
+    def _manual_feed(self):
+        if not self.gesture:
+            return
+        try:
+            self.manual_check(self.session, self.wrist)
+            state = self._measured()
+            if state.get('gesture') == self.gesture:
+                self.manual_ack = True
+            elif self.manual_ack:
+                raise ValueError('Manual control ended. The arm is holding.')
+            if state['phase'] not in ('holding', 'manual'):
+                raise ValueError('Wait for the arm to hold before steering.')
+            packet = self.gate.manual_target(self.session, self.gesture)
+            if not packet or packet['sequence'] == self.sent:
+                return
+            self.sent = packet['sequence']
+            q = packet['positions']
+            self.mirror.tell(do='manual', gesture=self.gesture, q=[math.degrees(v) for v in q[:7]],
+                             gap=q[7], until=packet['until'])
+            self.until = time.monotonic()+CLAIM_SECONDS
+        except ValueError as exc:
+            self.mirror.note = str(exc)
+            self._end_manual()
+            self.mirror.tell(do='hold')
+
+    async def start_manual(self, data):
+        """Hold the current measured pose until the first matching live target."""
+        session, gesture, wrist = data.get('session'), data.get('gesture'), data.get('wrist', False)
+        if not self.can_mirror or not self.manual_check:
+            raise ValueError('This arm has no measured joint map.')
+        if (not isinstance(session, str) or not isinstance(gesture, str) or not GESTURE.fullmatch(gesture)
+                or type(wrist) is not bool or gesture in self.used_gestures):
+            raise ValueError('Start a fresh manual gesture.')
+        self.manual_check(session, wrist)
+        if self.gesture:
+            # A release may have reached the gate just before the next
+            # gesture, between two ticks of the 100 Hz feed.
+            try:
+                self.gate.manual_target(self.session, self.gesture)
+            except ValueError:
+                self._end_manual()
+                self.mirror.tell(do='hold')
+            else:
+                raise ValueError('Release the previous manual gesture first.')
+        self.used_gestures.add(gesture)
+        stops = self.stops
+        self.gate.reserve_manual(session, gesture)
+        try:
+            state = await self._prepare_manual()
+            # A cold start can outlast the gesture. Avoid granting a delayed
+            # request after release, an ownership change or an explicit Stop.
+            self.manual_check(session, wrist)
+            if state['phase'] != 'holding' or stops != self.stops:
+                raise ValueError('Manual start interrupted. Release and drag again.')
+            deadline = self.gate.begin_manual(session, gesture)
+        except BaseException:
+            self.gate.end_manual(session)
+            raise
+        self.session, self.gesture, self.wrist = session, gesture, wrist
+        self.manual_ack, self.sent = False, None
+        self.mirror.note = ''
+        self.mirror.tell(do='begin_manual', gesture=gesture, until=deadline)
+        return dict(ok=True, state=state)
+
+    async def _prepare_manual(self):
+        if self.mirror.running:
+            # A just-released gesture may still be braking for one report.
+            if self.mirror.direct:
+                async with asyncio.timeout(.2):
+                    state = self._measured()
+                    while state['phase'] == 'manual' or state.get('gesture'):
+                        await asyncio.sleep(FEED_SECONDS)
+                        state = self._measured()
+            if self._measured()['phase'] != 'holding':
+                raise ValueError('Stop mirroring or parking before steering.')
+            self.mirror.direct = True
+        else:
+            self.mirror.direct = True
+            await self._start_worker()
+        return self._measured()
 
     async def start_mirror(self, session):
         if not self.can_mirror:
             raise ValueError('This arm has no measured joint map.')
         if not isinstance(session, str) or not self.seen(session):
             raise ValueError('Reconnect the dashboard and take simulator control first.')
+        if not self.mirror.running:
+            # Do not send a pose until the worker reports it is holding and
+            # we have rechecked Stop. Startup can span several round trips.
+            stops = self.stops
+            self.mirror.direct = True
+            await self._start_worker()
+            if stops != self.stops or not self.seen(session):
+                raise ValueError('Mirror start interrupted. The arm is holding.')
         self.session = session
-        if self.mirror.running:
-            self.mirror.note = ''
-            self.mirror.tell(do='resume')
-            return
+        self.mirror.direct = False
+        self.mirror.note = ''
+        self.mirror.tell(do='resume')
+
+    async def _start_worker(self):
+        stops = self.stops
         if any(bus.connecting or bus.reply for bus in self.buses.values()):
             raise ValueError('Wait for the previous motor command to finish.')
         paths = ['demo', 'demo']
@@ -322,23 +446,49 @@ class Arm:
                 raise ValueError('Connect one CANable 2 and one Waveshare servo adapter.')
             paths = [ports[0] for ports in found]
         for bus in self.buses.values():
+            if stops != self.stops:
+                raise ValueError('Motor start interrupted.')
             await bus.disconnect('The mirror is using this bus.')
+        if stops != self.stops:
+            raise ValueError('Motor start interrupted.')
         await self.mirror.start(paths)
 
     async def dispatch(self, data, *, via_admiral=False):
+        action = data.get('action')
+        if action in ('probe', 'manual') and not (self.demo or self.admiral and via_admiral):
+            raise ValueError('Reconnect the Admiral viewer.')
+        if action == 'probe':
+            # Warm the reliable connection without taking or extending the
+            # motor lease, publishing a new sample or accessing either bus.
+            return dict(ok=True)
         self.authorize(data, via_admiral=via_admiral)
         name = data.get('bus')
-        bus, action = self.buses.get(name) if isinstance(name, str) else None, data.get('action')
-        if not self.demo and action in ('mirror', 'park', 'move', 'hold', 'teach', 'clear_limits'):
+        bus = self.buses.get(name) if isinstance(name, str) else None
+        if action == 'manual' or not self.demo and action in ('mirror', 'park', 'move', 'hold', 'teach', 'clear_limits'):
             stamp = data.get('feedback_ms')
             if (type(stamp) is not int or stamp not in self.samples or
+                    action == 'mirror' and stamp <= self.last_mirror_ms or
                     not 0 <= time.monotonic_ns() // 1_000_000 - stamp < FEEDBACK_SECONDS*1000):
                 raise ValueError('Motor command expired. Wait for fresh feedback and try again.')
         if action == 'unlock':
             return dict(ok=True)
+        if action != 'pause' and self.starting.locked():
+            raise ValueError('The arm is starting. Wait for live feedback.')
+        if action == 'manual':
+            try:
+                async with self.starting:
+                    return await self.start_manual(data)
+            except TimeoutError:
+                raise ValueError('Wait for the arm to hold before steering.') from None
+            finally:
+                self.publish()
+        if self.gesture and action != 'pause':
+            raise ValueError('Release manual control first.')
         if action in ('mirror', 'pause', 'park'):
             try:
                 if action == 'mirror':
+                    if not self.demo:
+                        self.last_mirror_ms = stamp
                     async with self.starting:
                         await self.start_mirror(data.get('session'))
                 elif action == 'pause':

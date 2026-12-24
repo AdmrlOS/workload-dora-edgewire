@@ -1,6 +1,8 @@
+import os
 import sys
 import asyncio
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp import WSServerHandshakeError
@@ -24,6 +26,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_viewer_assets_served_by_local_workload(self):
         for asset, types in [('dora-logo.svg', ('image/svg+xml',)),
+                             ('teleop.js', ('text/javascript', 'application/javascript')),
                              ('arm-encoders.js', ('text/javascript', 'application/javascript'))]:
             response = await self.client.get('/' + asset)
             self.assertEqual(response.status, 200)
@@ -39,6 +42,21 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         value=await response.json()
         self.assertEqual(value['mode'],'local')
         self.assertFalse(value['authenticated'])
+
+    async def test_demo_motor_probe_requires_its_live_websocket_without_a_udp_peer(self):
+        with patch.dict(os.environ, GEM_ARM_DEMO='1'), patch('dora_arm.web.from_agent',return_value=False):
+            app = create_app(Store('boot','test'),ControlGate())
+            async with TestClient(TestServer(app)) as client:
+                headers = {'Origin': str(client.make_url('/')).rstrip('/')}
+                ws = await client.ws_connect('/ws', headers=headers)
+                frame = await ws.receive_json()
+                request = dict(op='arm',boot='boot',action='probe',session=frame['session_id'])
+                self.assertEqual((await client.post('/api/gem',json=request,headers=headers)).status,200)
+                stale = dict(request,action='manual',freshness_token='invalid')
+                rejected = await client.post('/api/gem',json=stale,headers=headers)
+                self.assertIn('Reconnect', (await rejected.json())['error'])
+                await ws.close()
+                self.assertEqual((await client.post('/api/gem',json=request,headers=headers)).status,400)
 
     async def test_claim_and_validated_command_enter_dora_handoff(self):
         ws=await self.client.ws_connect('/ws',headers={'Origin':self.origin})

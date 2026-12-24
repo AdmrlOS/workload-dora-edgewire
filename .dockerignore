@@ -25,6 +25,7 @@
 !licenses/*
 !scripts/gem_reach.py
 !scripts/gem_act.py
+!scripts/gem_act_engine.py
 !scripts/gem_setup.py
 !scripts/gem_worker.py
 !scripts/gem_xvla.py

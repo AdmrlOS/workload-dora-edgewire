@@ -1,13 +1,14 @@
 """Same-origin WebSocket controls and feedback; one bounded live state per viewer."""
 import asyncio
 import json
+import os
 from urllib.parse import urlencode
 from .foxglove import add_foxglove_route
 from pathlib import Path
 from aiohttp import web, WSMsgType
 from .session import ControlSession
 from .gem import Skill, from_agent
-from .camera_stream import add_scene_route
+from .camera_stream import add_camera_route
 
 
 def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_command=None, feedback_signal=None, captures=None, motor_viewer=None):
@@ -16,7 +17,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
     def viewer(data):
         # The Admiral HTTP proxy signs its visitors in and forwards to loopback.
         # Its live WebSocket stands in for the realtime peer of the EdgeWire viewer.
-        return motor_viewer(data) or any(session.vouches(data) for session in proxied)
+        return (motor_viewer and motor_viewer(data)) or any(session.vouches(data) for session in proxied)
 
     @web.middleware
     async def headers(request, handler):
@@ -27,8 +28,13 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
         return response
 
     app = web.Application(client_max_size=16384, middlewares=[headers])
-    skill = Skill(store, gate, on_command, captures, motor_viewer=motor_viewer and viewer)
-    skill.scene = add_scene_route(app, skill.state)
+    # A simulated motor worker can validate its local WebSocket challenge
+    # without the EdgeWire UDP service. Physical access still needs that service.
+    check_viewer = viewer if motor_viewer or os.getenv('GEM_ARM_DEMO') else None
+    skill = Skill(store, gate, on_command, captures, motor_viewer=check_viewer)
+    # A live wrist feed can't substitute for a view of the whole workspace.
+    skill.scene = add_camera_route(app, skill.state, 'scene')
+    skill.wrist = add_camera_route(app, skill.state, 'wrist')
     app.router.add_post('/api/gem',skill.handle)
     app.on_shutdown.append(skill.shutdown)
     app.cleanup_ctx.append(skill.monitor)
@@ -49,7 +55,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
             source='Workload endpoint; use make run for a verified EdgeWire route'))
 
     async def asset(request):
-        names = {'/':'index.html','/app.js':'app.js','/recording.js':'recording.js','/datagram-transport.js':'datagram-transport.js','/auth-ui.js':'auth-ui.js','/foxglove-client.js':'foxglove-client.js','/fulfilment.js':'fulfilment.js','/gem-policy.js':'gem-policy.js','/arm-motors.js':'arm-motors.js','/arm-encoders.js':'arm-encoders.js','/gem-handoff.js':'gem-handoff.js','/cameras.js':'cameras.js','/gem.bin':'gem.bin','/gem-credits.txt':'gem-credits.txt','/arm-gl.js':'arm-gl.js','/style.css':'style.css','/foxglove.html':'foxglove.html','/dora-logo.svg':'dora-logo.svg','/admiral-logo-ink.svg':'admiral-logo-ink.svg','/admiral-icon.svg':'admiral-icon.svg','/Archivo.woff2':'Archivo.woff2','/IBMPlexMono-Regular.woff2':'IBMPlexMono-Regular.woff2','/paper-tile.webp':'paper-tile.webp'}
+        names = {'/':'index.html','/app.js':'app.js','/recording.js':'recording.js','/datagram-transport.js':'datagram-transport.js','/auth-ui.js':'auth-ui.js','/foxglove-client.js':'foxglove-client.js','/fulfilment.js':'fulfilment.js','/gem-policy.js':'gem-policy.js','/teleop.js':'teleop.js','/arm-motors.js':'arm-motors.js','/arm-encoders.js':'arm-encoders.js','/gem-handoff.js':'gem-handoff.js','/cameras.js':'cameras.js','/gem.bin':'gem.bin','/gem-credits.txt':'gem-credits.txt','/arm-gl.js':'arm-gl.js','/style.css':'style.css','/foxglove.html':'foxglove.html','/dora-logo.svg':'dora-logo.svg','/admiral-logo-ink.svg':'admiral-logo-ink.svg','/admiral-icon.svg':'admiral-icon.svg','/Archivo.woff2':'Archivo.woff2','/IBMPlexMono-Regular.woff2':'IBMPlexMono-Regular.woff2','/paper-tile.webp':'paper-tile.webp'}
         return web.FileResponse(Path(web_root)/names[request.path])
 
     async def layout(request):
@@ -65,7 +71,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
         await ws.prepare(request)
         peers.add(ws)
         session = ControlSession(store, gate, on_command, on_metrics, captures=captures)
-        if from_agent(request): proxied.add(session)
+        if skill.arm.demo or from_agent(request): proxied.add(session)
 
         async def publish():
             while not ws.closed:
@@ -117,5 +123,5 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
     app.router.add_get('/viewer/foxglove',foxglove_links)
     add_foxglove_route(app, store, '/foxglove-ws')
     for path in ('/api/state','/healthz'): app.router.add_get(path,state)
-    for path in ('/','/app.js','/recording.js','/datagram-transport.js','/auth-ui.js','/foxglove-client.js','/fulfilment.js','/gem-policy.js','/arm-motors.js','/arm-encoders.js','/gem-handoff.js','/cameras.js','/arm-gl.js','/gem.bin','/gem-credits.txt','/style.css','/foxglove.html','/dora-logo.svg','/admiral-logo-ink.svg','/admiral-icon.svg','/Archivo.woff2','/IBMPlexMono-Regular.woff2','/paper-tile.webp'): app.router.add_get(path,asset)
+    for path in ('/','/app.js','/recording.js','/datagram-transport.js','/auth-ui.js','/foxglove-client.js','/fulfilment.js','/gem-policy.js','/teleop.js','/arm-motors.js','/arm-encoders.js','/gem-handoff.js','/cameras.js','/arm-gl.js','/gem.bin','/gem-credits.txt','/style.css','/foxglove.html','/dora-logo.svg','/admiral-logo-ink.svg','/admiral-icon.svg','/Archivo.woff2','/IBMPlexMono-Regular.woff2','/paper-tile.webp'): app.router.add_get(path,asset)
     return app

@@ -43,10 +43,12 @@ if gpu_group is not None and python.is_file():
 # the group from the ports the board always has.
 groups = [gpu_group] if gpu_group is not None else []
 # A USB camera may use a different group from the Tegra GPU. Never add gid 0.
-if os.getuid() == 0 and os.getenv('GEM_SCENE_CAMERA') != 'off':
+if os.getuid() == 0:
     from dora_arm.scene_camera import device
-    camera = device()
-    if camera:
+    for role in ('scene', 'wrist'):
+        camera = device(role)
+        if not camera:
+            continue
         try:
             gid = camera.stat().st_gid
             if gid and str(gid) not in groups:

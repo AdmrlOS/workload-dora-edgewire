@@ -87,32 +87,32 @@ async def foxglove_ticks(client, url, boot_id):
     raise RuntimeError("Foxglove closed before two live samples arrived")
 
 
-async def scene_frames(client, url):
+async def camera_frames(client, url, role):
     """Verify live transport without persisting any camera image."""
     base = url.rstrip("/")
-    async with client.get(base + "/camera/scene.mjpg", headers={"Origin": base},
+    async with client.get(base + f"/camera/{role}.mjpg", headers={"Origin": base},
                           allow_redirects=False) as response:
         response.raise_for_status()
         if response.content_type != "multipart/x-mixed-replace":
-            raise ValueError("Expected an MJPEG scene stream")
+            raise ValueError(f"Expected an MJPEG {role} stream")
         stream = response.content
         first = None
         for count in range(1, 9):
             if (await stream.readline() != b"--frame\r\n" or
                     await stream.readline() != b"Content-Type: image/jpeg\r\n"):
-                raise ValueError("Invalid scene frame header")
+                raise ValueError(f"Invalid {role} frame header")
             size = re.fullmatch(rb"Content-Length: ([0-9]{1,7})\r\n", await stream.readline())
             if not size or not 4 <= int(size[1]) <= 2*1024*1024 or await stream.readline() != b"\r\n":
-                raise ValueError("Invalid scene frame length")
+                raise ValueError(f"Invalid {role} frame length")
             image = await stream.readexactly(int(size[1]))
             if (not image.startswith(b"\xff\xd8") or not image.endswith(b"\xff\xd9") or
                     await stream.readexactly(2) != b"\r\n"):
-                raise ValueError("Invalid JPEG in scene stream")
+                raise ValueError(f"Invalid JPEG in {role} stream")
             if first is None:
                 first = image
             elif image != first:
                 return count
-        raise ValueError("Scene stream repeated the same JPEG eight times")
+        raise ValueError(f"{role.capitalize()} stream repeated the same JPEG eight times")
 
 
 async def check(args):
@@ -124,10 +124,11 @@ async def check(args):
             http_url, ws_url = args.http, args.foxglove
         async with asyncio.timeout(25), ClientSession() as client:
             first = await state(client, http_url, "/healthz")
-            if args.scene_camera:
-                if first["gem"].get("scene_camera") is not True:
-                    raise ValueError("Workload has no scene camera")
-                frames = await scene_frames(client, http_url)
+            cameras = [role for role in ("scene", "wrist") if getattr(args, role+"_camera")]
+            for role in cameras:
+                if first["gem"].get(role+"_camera") is not True:
+                    raise ValueError(f"Workload has no {role} camera")
+            frames = await asyncio.gather(*(camera_frames(client, http_url, role) for role in cameras))
             ticks = await foxglove_ticks(client, ws_url, first["boot_id"])
             last = await state(client, http_url, "/api/state")
         http_ticks = [sample["observations"]["arm/feedback"]["tick"] for sample in (first, last)]
@@ -135,7 +136,7 @@ async def check(args):
             raise ValueError("Dora state restarted or its feedback tick stopped advancing")
         return {"runtime": "dora", "boot_id": last["boot_id"], "image_revision": last["image_revision"],
                 "http_ticks": http_ticks, "foxglove_ticks": ticks,
-                **({"scene_frames_until_change": frames} if args.scene_camera else {})}
+                **{role+"_frames_until_change": count for role, count in zip(cameras, frames)}}
 
 
 if __name__ == "__main__":
@@ -145,6 +146,7 @@ if __name__ == "__main__":
     parser.add_argument("--http", help="Existing arm HTTP base URL")
     parser.add_argument("--foxglove", help="Existing Foxglove WebSocket URL")
     parser.add_argument("--scene-camera", action="store_true", help="Require changing MJPEG frames from the scene camera")
+    parser.add_argument("--wrist-camera", action="store_true", help="Require changing MJPEG frames from the wrist camera")
     options = parser.parse_args()
     if not ((options.device and not options.http and not options.foxglove) or
             (options.http and options.foxglove and not options.device and not options.org)):

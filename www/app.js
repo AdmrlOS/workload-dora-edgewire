@@ -26,6 +26,7 @@ for(const [id,canvasId] of [['wrist','gripper-view'],['head','head-view']]){
   const panel=$(id+'-panel'),button=$(id+'-expand');
   const feed=feeds[id]=new CameraFeed({id,canvas:$(canvasId),frame:$(id+'-frame'),tag:$(id+'-source'),status:$(id+'-status')});
   button.onclick=()=>{
+    window.teleop?.end();
     stopGesture();
     if(expanded&&expanded!==button)expanded.onclick();
     const enlarge=expanded!==button;
@@ -33,7 +34,7 @@ for(const [id,canvasId] of [['wrist','gripper-view'],['head','head-view']]){
     panel.classList.toggle('expanded',enlarge);
     button.setAttribute('aria-pressed',String(enlarge));
     button.title=enlarge?'Restore camera size':'Enlarge camera';
-    button.setAttribute('aria-label',button.title+' · '+(feed.scene?'Scene camera':id));
+    button.setAttribute('aria-label',button.title+' · '+(feed.scene?feed.role+' camera':id));
     button.focus?.();
   };
 }
@@ -51,7 +52,10 @@ if(view&&!modelReady){
   }).catch(error=>{modelError=true;console.error(error);});
 }
 function selectBench(state){
-  const head=feeds.head;
+  const {head,wrist}=feeds;
+  if(state.runtime==='dora'&&state.gem?.wrist_camera===true&&wrist.autoScene){
+    wrist.showScene();
+  }else if(wrist.scene)wrist.pauseScene();
   if(state.runtime==='dora'&&state.gem?.scene_camera===true&&head.autoScene){
     if(!head.scene){
       benchView=null;
@@ -103,7 +107,7 @@ function freshSimulationFeedback(now=performance.now()){
   return current?.runtime==='dora'&&current.arm.simulated===true&&current.healthy&&lastAt>0&&now-lastAt<feedbackTimeout&&!document.hidden;
 }
 function targetCommand(flags={}){
-  if(!owned||!simulationLive()||!token)return;
+  if(!owned||!simulationLive()||!token||window.teleop?.engaged)return;
   if(socket.bufferedAmount>4096){held=false;socket.close();return;}
   const now=performance.now();
   if(held&&!Object.keys(flags).length&&now-lastSentAt<19)return;
@@ -116,6 +120,7 @@ function targetCommand(flags={}){
   }
 }
 function stopGesture(){
+  window.teleop?.end();
   canvasDrag=null;
   driveKeys.clear();
   // Clear pointer state before notifying callbacks, so a rejection, lost focus
@@ -126,7 +131,7 @@ function stopGesture(){
   targetCommand({enabled:false});
 }
 function startGesture(sendNow=true){
-  if(demo||!owned||!simulationLive()||latestFeedback?.stop_latched)return false;
+  if(window.teleop?.live||demo||!owned||!simulationLive()||latestFeedback?.stop_latched)return false;
   canvasDrag=null;held=true;$('move').classList.add('active');if(sendNow)targetCommand();return true;
 }
 function configure(state){
@@ -181,7 +186,8 @@ function health(){
   $('feedback-hz').textContent=live?format(current.topics['joint_states'].hz,1):'—';
   cameraHealth();
   const virtualCount=Number(feeds.wrist.virtual)+Number(feeds.head.virtual);
-  $('render-state').textContent=feeds.head.scene&&feeds.wrist.virtual?
+  $('render-state').textContent=feeds.head.scene&&feeds.wrist.scene?'Dual USB':
+    feeds.head.scene&&feeds.wrist.virtual?
     (recordingIsReplaying()?'Wrist replay · Scene independent':'Scene + virtual wrist'):
     !virtualCount?'External video':recordingIsReplaying()?'Virtual views · Replay':live?'Dora feedback':'Awaiting feedback';
   $('feedback-age').textContent=lastAt?format(elapsed,0)+' ms since browser received feedback':'Waiting for feedback';
@@ -264,7 +270,9 @@ function receiveFeedback(feedback,now){
     requestAnimationFrame(()=>{
       renderPending=false;const f=latestFeedback;if(!f||!configured)return;
       // All virtual views use the same measured pose, including during replay.
-      for(const renderer of [view,pov,benchView])renderer?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
+      if(!window.teleop?.live)view?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
+      for(const [id,renderer] of [['wrist',pov],['head',benchView]])
+        if(feeds[id].virtual)renderer?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
       cameraHealth();
       $('ball-state').textContent=blockScene?
         (blockScene.items.some(b=>b.broken!=null)?blockScene.items.filter(b=>b.broken!=null).length+' SMASHED':blockScene.items.some(b=>b.held)?'GRASPED':blockScene.items.filter(b=>b.slot!==null).length+' / 4 IN TRAY'):f.ball?(f.ball.held?'BALL GRASPED':f.ball.placed?'BALL PLACED':'BALL FREE'):'Physics requires the updated device workload';
@@ -315,6 +323,7 @@ function receive(event){
     if(frame.type==='claimed'){claimInFlight=false;operatorBusy=false;setOwnership(true);health();return;}
     if(frame.type==='released'){setOwnership(false);health();return;}
     if(frame.type==='error'){
+      if(window.teleop?.engaged)window.teleop.end(frame.message);
       claimInFlight=false;
       if(frame.message==='Another operator owns control'){
         operatorBusy=true;
@@ -346,6 +355,7 @@ function receive(event){
     }
     selectBench(state);
     if(!configured)configure(state);
+    window.teleop?.observe(state);
     receiveFeedback(state.observations['arm/feedback'],now);
     $('boot').textContent='Boot '+state.boot_id.slice(0,8);
     $('revision').textContent='Image '+state.image_revision;
@@ -381,7 +391,7 @@ function setOwnership(next){
 }
 function keepSimulationReady(){
   const now=performance.now();
-  if(canvasDrag||current?.gem?.active||!simulationLive(now)||!token||!session||now-lastClaimAt<500)return;
+  if(window.teleop?.engaged||canvasDrag||current?.gem?.active||!simulationLive(now)||!token||!session||now-lastClaimAt<500)return;
   if(!owned&&!operatorBusy){
     claimInFlight=send({type:'claim'});
     if(claimInFlight)lastClaimAt=now;
@@ -390,6 +400,7 @@ function keepSimulationReady(){
   }
 }
 function resetControl(){
+  window.teleop?.end();
   owned=false;
   stopGesture();
   session=null;token=null;claimInFlight=false;operatorBusy=false;lastClaimAt=-Infinity;pending.clear();
@@ -397,7 +408,7 @@ function resetControl(){
 }
 function resetConnection(){
   resetControl();
-  if(feeds.head.scene)feeds.head.pauseScene();
+  for(const feed of Object.values(feeds))if(feed.scene)feed.pauseScene();
   lastSessionSequence=-1;lastDeviceAt=null;lastAt=0;lastTick=-1;
   latestFeedback=null;routeFrame=null;lastVerifiedRoute=null;lastEchoAt=0;echoPending.clear();
   feedbackArrivals=[];feedbackGapAt=0;
@@ -669,6 +680,7 @@ for(const [id,gap] of [['grip-open',.06],['grip-close',.035]]){
 for(const controller of [view,pov].filter(Boolean)){
   controller.onSelect=part=>{$('selection-label').textContent=part.label;};
   controller.onEdit=edit=>{
+    if(window.teleop?.live)return controller===view&&window.teleop.model(edit);
     if(edit.phase==='end'){
       if(!canvasDrag||edit.cancelled||!canvasDrag.moved){stopGesture();return;}
       // Give a quick drop the same final pose as a drag held until the arm arrives.
@@ -721,7 +733,7 @@ for(const [id,value] of [['sensitivity-precision',.5],['sensitivity-normal',1.5]
 try{setMovementSensitivity(localStorage.getItem('admiral.arm.sensitivity')||1.5,false);}catch(_){setMovementSensitivity(1.5,false);}
 const steeringCodes=['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','KeyF','KeyR'];
 window.addEventListener('keydown',e=>{
-  if(!steeringCodes.includes(e.code)||e.ctrlKey||e.metaKey||e.altKey||['INPUT','TEXTAREA','SELECT'].includes(e.target?.tagName)||e.target?.isContentEditable)return;
+  if(window.teleop?.live||!steeringCodes.includes(e.code)||e.ctrlKey||e.metaKey||e.altKey||['INPUT','TEXTAREA','SELECT'].includes(e.target?.tagName)||e.target?.isContentEditable)return;
   if(demo||current?.gem?.active||!owned||!simulationLive()||!current.arm.capabilities?.cartesian)return;
   if(e.repeat&&!driveKeys.has(e.code))return;
   if(canvasDrag)stopGesture();
@@ -753,11 +765,11 @@ setInterval(()=>{
 $('move').addEventListener('pointerdown',e=>{e.preventDefault();$('move').setPointerCapture(e.pointerId);startGesture();});
 $('move').addEventListener('keydown',e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();if(!e.repeat)startGesture();}});
 $('move').addEventListener('keyup',stopGesture);
-window.addEventListener('pointerup',()=>{if(!canvasDrag?.finishUntil)stopGesture();});window.addEventListener('pointercancel',stopGesture);window.addEventListener('blur',stopGesture);
+window.addEventListener('pointerup',()=>{if(!window.teleop?.live&&!canvasDrag?.finishUntil)stopGesture();});window.addEventListener('pointercancel',stopGesture);window.addEventListener('blur',stopGesture);
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){
     stopGesture();
-    if(feeds.head.scene)feeds.head.pauseScene();
+    for(const feed of Object.values(feeds))if(feed.scene)feed.pauseScene();
   }
 });
 window.addEventListener('pagehide',stopConnection);
