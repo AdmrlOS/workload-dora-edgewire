@@ -14,18 +14,34 @@
 
   function report(message){notice.hidden=!message;notice.textContent=message||'';}
   function cancel(){pending=null;drag=null;}
+  // window.confirm() would freeze the page: the camera times out behind it and
+  // the feedback waiting afterwards is too old for the device to accept.
+  function ask(question,action){
+    const dialog=$('motor-confirm'),viewer=accessFor(current?.gem?.arm);
+    $('motor-question').textContent=question;
+    dialog.returnValue='';
+    dialog.onclose=()=>{
+      if(dialog.returnValue!=='yes')return;
+      if(accessFor(current?.gem?.arm)!==viewer)return report(reconnect);
+      action();
+    };
+    dialog.showModal();
+  }
   const reconnect='Reconnect the Admiral viewer.';
   // A challenge rotates on every report. Access belongs to the viewer session,
   // and even a delayed unlock reply must not transfer it to another viewer.
   function accessFor(arm){
     const managed=arm?.admiral===true&&!arm.demo;
-    const available=arm&&(!managed||(datagramConfig?.auth_mode==='local'&&!datagramConfig.development_udp&&
-      /^[a-f0-9]{32}$/.test(socket?.client)&&session&&token&&simulationLive()));
+    // Without a gateway the page comes straight from the device, for example
+    // through the Admiral HTTP proxy. The device checks where it came from.
+    const direct=!datagramConfig,id=managed&&!direct?socket?.client:client;
+    const available=arm&&(!managed||((direct||datagramConfig.auth_mode==='local'&&!datagramConfig.development_udp&&
+      /^[a-f0-9]{32}$/.test(id))&&session&&token&&simulationLive()));
     if(access&&(!available||access.boot!==boot||access.managed!==managed||access.demo!==arm.demo||
-      managed&&(access.session!==session||access.client!==socket.client))){
+      managed&&(access.session!==session||access.client!==id))){
       cancel();access=null;motorToken='';$('motors-token').value='';
     }
-    if(available&&!access)access={boot,managed,demo:arm.demo,client:managed?socket.client:client,
+    if(available&&!access)access={boot,managed,demo:arm.demo,client:id,
       session:managed?session:null,open:arm.demo};
     return access;
   }
@@ -76,8 +92,7 @@
       const viewer=accessFor(arm);
       if(!viewer||!viewer.open&&action!=='unlock')throw Error(reconnect);
       if(!arm?.demo&&(marking(action)||action==='mirror'||action==='hold')){
-        // confirm() blocks the browser's message loop. Require a fresh report
-        // from the same session after the operator dismisses it.
+        // Start from the next report, so the request has its full lifetime.
         const until=performance.now()+500,initialSession=session;
         while(current?.gem?.arm?.feedback_ms===initialFeedback&&performance.now()<until)await wait(20);
         if(session!==initialSession||!(current?.gem?.arm?.feedback_ms>initialFeedback))
@@ -150,9 +165,9 @@
     const arm=current.gem.arm;
     if(copying(arm))return stopMirror();
     if($('mirror-start').disabled||mirrorBlock(arm))return;
-    if(!arm.mirror.running&&!arm.demo&&
-      !confirm('The real arm will copy the simulator at full speed. Is the space around it clear and the power cutoff in reach?'))return;
-    send(null,'mirror',{session});
+    const start=()=>send(null,'mirror',{session});
+    if(arm.mirror.running||arm.demo)return start();
+    ask('The real arm will copy the simulator at full speed. Is the space around it clear and the power cutoff in reach?',start);
   };
   $('mirror-park').onclick=()=>send(null,'park');
 
@@ -203,12 +218,13 @@
     j.hold.onclick=()=>{
       if(j.hold.disabled)return;
       cancel();
-      if(!current.gem.arm.demo&&!confirm('Hold this shoulder position and engage torque? Support the arm and check clearance from the bar first.'))return;
-      send(name,'hold',{id,speed:+v.speed.input.value,acceleration:+v.acceleration.input.value});
+      const hold=()=>send(name,'hold',{id,speed:+v.speed.input.value,acceleration:+v.acceleration.input.value});
+      if(current.gem.arm.demo)return hold();
+      ask('Hold this shoulder position and engage torque? Support the arm and check clearance from the bar first.',hold);
     };
     j.release.onclick=()=>{
       cancel();
-      if(confirm('Support the joint first. The arm can drop as soon as torque is released.'))send(name,name==='can'?'idle':'release',{id});
+      ask('Support the joint first. The arm can drop as soon as torque is released.',()=>send(name,name==='can'?'idle':'release',{id}));
     };
     j.endpoints=el('span');
     j.status=el('span',{className:'motor-status'});
@@ -222,7 +238,7 @@
         const question=point?
           `Mark the current position as the ${point} endpoint for ${joint}? Keep the supported joint still with torque off. Confirm it stays well clear of the support bar and other obstructions.`:
           `Clear both limits for ${joint}? Motor control will stay locked until you teach them again.`;
-        if(confirm(question))send(name,point?'teach':'clear_limits',point?{id,point}:{id});
+        ask(question,()=>send(name,point?'teach':'clear_limits',point?{id,point}:{id}));
       };
       return button;
     };

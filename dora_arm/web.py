@@ -6,12 +6,17 @@ from .foxglove import add_foxglove_route
 from pathlib import Path
 from aiohttp import web, WSMsgType
 from .session import ControlSession
-from .gem import Skill
+from .gem import Skill, from_agent
 from .camera_stream import add_scene_route
 
 
 def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_command=None, feedback_signal=None, captures=None, motor_viewer=None):
-    peers = set()
+    peers, proxied = set(), set()
+
+    def viewer(data):
+        # The Admiral HTTP proxy signs its visitors in and forwards to loopback.
+        # Its live WebSocket stands in for the realtime peer of the EdgeWire viewer.
+        return motor_viewer(data) or any(session.vouches(data) for session in proxied)
 
     @web.middleware
     async def headers(request, handler):
@@ -22,7 +27,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
         return response
 
     app = web.Application(client_max_size=16384, middlewares=[headers])
-    skill = Skill(store, gate, on_command, captures, motor_viewer=motor_viewer)
+    skill = Skill(store, gate, on_command, captures, motor_viewer=motor_viewer and viewer)
     skill.scene = add_scene_route(app, skill.state)
     app.router.add_post('/api/gem',skill.handle)
     app.on_shutdown.append(skill.shutdown)
@@ -60,6 +65,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
         await ws.prepare(request)
         peers.add(ws)
         session = ControlSession(store, gate, on_command, on_metrics, captures=captures)
+        if from_agent(request): proxied.add(session)
 
         async def publish():
             while not ws.closed:
@@ -94,6 +100,7 @@ def create_app(store, gate, web_root='/opt/demo/www', on_metrics=None, on_comman
                 except (ValueError,TypeError,OverflowError) as error:
                     await ws.send_json(dict(type='error',message=str(error),sequence=data.get('sequence') if isinstance(data,dict) else None))
         finally:
+            proxied.discard(session)
             session.close()
             tasks=[sender]+([fast_sender] if fast_sender else [])
             for task in tasks: task.cancel()

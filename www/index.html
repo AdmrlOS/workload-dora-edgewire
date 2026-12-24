@@ -118,6 +118,10 @@
     <p id="stat-hint"></p>
   </details>
 </section>
+<dialog id="motor-confirm" aria-labelledby="motor-question">
+  <form method="dialog"><p id="motor-question"></p>
+    <div class="actions"><button value="">Cancel</button><button class="primary" value="yes">Continue</button></div></form>
+</dialog>
 <dialog id="order-chat" aria-labelledby="chat-heading">
   <div class="packing-head"><h2 id="chat-heading">Conversation with GEM</h2><button id="chat-close" type="button" aria-label="Close history">✕</button></div>
   <div id="chat-log" role="log"></div>

@@ -41,8 +41,16 @@ function panel(arm, owned = true, viewer = {}) {
     current: {gem: page.gem}, feeds: {head: {sceneLive: () => page.scene}}, demo: null, held: false,
     owned, session: 'viewer', token: null, socket: null, datagramConfig: null, ...viewer,
     setInterval: fn => timers.push(fn), addEventListener() {},
-    confirm: prompt => {page.prompt=prompt;return page.confirmed;}, simulationLive: () => page.live,
+    simulationLive: () => page.live,
     document: {hidden: false, createElement: tag => new Element(tag), addEventListener() {}},
+  };
+  // No window.confirm: it would freeze the camera and the feedback.
+  const dialog = page.$('motor-confirm');
+  dialog.showModal = () => {
+    page.prompt = page.$('motor-question').textContent;
+    page.whileOpen?.();
+    dialog.returnValue = page.confirmed ? 'yes' : '';
+    dialog.onclose();
   };
   script.runInNewContext(page.context);
   page.render = () => timers.forEach(fn => fn());
@@ -131,7 +139,7 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   hw.sts.units = [{...unit, low: 1800, high: 2400, limits}];
   const managed = {...hw, admiral:true};
   const viewer = {datagramConfig:{auth_mode:'local'}, socket:{client:'a'.repeat(32)}, token:'challenge'};
-  for (const extra of [{datagramConfig:null}, {datagramConfig:{auth_mode:'configured'}},
+  for (const extra of [{datagramConfig:{auth_mode:'configured'}},
     {datagramConfig:{auth_mode:'local',development_udp:true}}, {socket:{client:'bad'}},
     {socket:null}, {session:null}, {token:null}]) {
     p = panel(managed, true, {...viewer,...extra});
@@ -140,6 +148,18 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
     await p.unlock();
     assert.equal(p.calls.length,0);
   }
+  // The Admiral HTTP proxy serves the device's own page, with no gateway.
+  p = panel(managed, true, {token:'challenge'});
+  assert(!p.$('motors-prompt').hidden && p.$('motors-token').hidden);
+  await p.unlock();
+  assert(!p.$('motor-buses').hidden);
+  p.drag(2100);
+  await later(10);
+  assert.deepEqual(p.calls.map(c=>[c.action,c.session,c.freshness_token]),
+    [['unlock','viewer','challenge'],['move','viewer','challenge']]);
+  p.context.session='replacement';
+  p.render();
+  assert(p.$('motor-buses').hidden, 'Reconnecting closes the panel');
   p = panel(managed, true, viewer);
   assert(p.$('motors-token').hidden && p.$('motors-token').disabled);
   assert(!p.$('motors-prompt').hidden);
@@ -197,7 +217,14 @@ const connected = () => ({demo: true, can: idle, sts: {connected: true, present:
   p.confirmed=false;start.onclick();
   await later(10);
   assert.equal(p.calls.length,1,'Starting must be confirmed');
-  p.confirmed=true;start.onclick();
+  p.confirmed=true;
+  p.whileOpen=()=>{p.context.session='replacement';};
+  start.onclick();
+  await later(10);
+  assert.equal(p.calls.length,1,'A reconnect behind the question cancels it');
+  p.whileOpen=null;p.context.session='viewer';p.render();
+  await p.unlock();p.calls.pop();
+  start.onclick();
   arm.feedback_ms=1100;
   await later(50);
   assert.deepEqual({...p.calls[1]},{op:'arm',action:'mirror',bus:null,boot:'boot',client:viewer.socket.client,

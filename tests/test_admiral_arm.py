@@ -4,10 +4,13 @@ import os
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from aiohttp.test_utils import TestClient, TestServer
+
 from dora_arm.control import ControlGate
 from dora_arm.datagram import DatagramService, encode
 from dora_arm.gem import Skill
 from dora_arm.telemetry import Store
+from dora_arm.web import create_app
 
 
 class AdmiralMotorAccess(unittest.IsolatedAsyncioTestCase):
@@ -95,3 +98,32 @@ class AdmiralMotorAccess(unittest.IsolatedAsyncioTestCase):
             await skill.dispatch(self.data)
         self.assertTrue((await skill.dispatch(self.data,from_agent=True))['ok'])
         self.assertTrue((await skill.dispatch(dict(self.data, token='t'*48)))['ok'])
+
+    async def test_a_dashboard_through_the_admiral_proxy_controls_the_motors(self):
+        headers = {'Host':'arm.proxy.example','Origin':'https://arm.proxy.example'}
+        for loopback in (True,False):
+            store, gate = Store('boot','test'), ControlGate()
+            env = dict(GEM_ARM_ADMIRAL='1',GEM_ARM_DEMO='',GEM_ARM_TOKEN_FILE='/nonexistent')
+            with patch.dict(os.environ,env):
+                app = create_app(store,gate,motor_viewer=DatagramService(store,gate).motor_viewer)
+            with patch('dora_arm.web.from_agent',return_value=loopback):
+                async with TestClient(TestServer(app)) as client:
+                    ws = await client.ws_connect('/ws',headers=headers)
+                    frame = await ws.receive_json()
+
+                    async def send(**changes):
+                        data = dict(op='arm',boot='boot',action='unlock',client='c'*32,session=frame['session_id'])
+                        reply = await client.post('/api/gem',json={**data,**changes},headers=headers)
+                        return (await reply.json()).get('error','ok')
+
+                    if not loopback:
+                        self.assertIn('Reconnect',await send())
+                        continue
+                    self.assertEqual(await send(),'ok')
+                    self.assertIn('Reconnect',await send(session='other'))
+                    # A command passes the access check only with a live challenge.
+                    self.assertIn('Reconnect',await send(action='nonsense'))
+                    frame = await ws.receive_json()
+                    self.assertNotIn('Reconnect',await send(action='nonsense',freshness_token=frame['freshness_token']))
+                    await ws.close()
+                    self.assertIn('Reconnect',await send())

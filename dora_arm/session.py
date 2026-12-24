@@ -22,6 +22,16 @@ class ControlSession:
         return dict(type='state', state=self.store.snapshot(), session_id=self.id,
                     freshness_token=token, operator=self.gate.status(self.id), session_sequence=self.sequence)
 
+    def vouches(self, data):
+        """Whether a motor request comes from this live viewer.
+
+        Opening a cold reliable tunnel can take seconds. A panel open acquires
+        no rights for later operations and sends no bus command.
+        """
+        now = self.clock()
+        return self.id == data.get('session') and (data.get('action') == 'unlock' or any(
+            token == data.get('freshness_token') and now < deadline for token, deadline in self.challenges))
+
     def close(self):
         self.gate.release(self.id)
         self.store.viewers.pop(self.id, None)

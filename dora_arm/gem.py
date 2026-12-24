@@ -57,6 +57,17 @@ def load_percent():
         return None
 
 
+def from_agent(request):
+    """Whether Admiral opened this connection inside the workload's network namespace.
+
+    Use socket endpoints directly, never forwarded headers.
+    """
+    transport = request.transport
+    peer = transport and transport.get_extra_info('peername')
+    local = transport and transport.get_extra_info('sockname')
+    return bool(peer and local and peer[0] == local[0] == '127.0.0.1')
+
+
 class Skill:
     def __init__(self, store, gate, on_command, captures, *, motor_viewer=None):
         self.motor_viewer = motor_viewer
@@ -353,12 +364,6 @@ class Skill:
             raise web.HTTPUnsupportedMediaType()
         try:
             data = await request.clone(client_max_size=MAX_BODY).json()
-            # Admiral opens the private service inside the workload network
-            # namespace. Use socket endpoints directly, never forwarded headers.
-            transport = request.transport
-            peer = transport and transport.get_extra_info('peername')
-            local = transport and transport.get_extra_info('sockname')
-            from_agent = bool(peer and local and peer[0] == local[0] == '127.0.0.1')
-            return web.json_response(await self.dispatch(data, from_agent=from_agent))
+            return web.json_response(await self.dispatch(data, from_agent=from_agent(request)))
         except (ValueError, OverflowError, OSError, TypeError) as exc:
             return web.json_response(dict(error=str(exc)[:160]),status=400)

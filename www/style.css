@@ -213,8 +213,11 @@ body:has(.camera.expanded){overflow:hidden}
 .order-trace{padding:10px 0;border-bottom:1px solid var(--rule)}
 .order-trace .eyebrow{flex:none;margin:0}
 #order-history{color:var(--body)}
-#order-chat{padding:0;width:min(530px,calc(100% - 28px));background:var(--card);color:var(--ink);border:1px solid var(--rule);box-shadow:0 12px 42px #080f2933}
-#order-chat::backdrop{background:#07102287}
+#order-chat,#motor-confirm{padding:0;width:min(530px,calc(100% - 28px));background:var(--card);color:var(--ink);border:1px solid var(--rule);box-shadow:0 12px 42px #080f2933}
+#order-chat::backdrop,#motor-confirm::backdrop{background:#07102287}
+#motor-confirm form{padding:20px}
+#motor-confirm p{margin:0 0 16px}
+#motor-confirm .actions{display:flex;justify-content:flex-end;gap:10px}
 #order-chat .packing-head{padding:15px 20px;border-bottom:1px solid var(--rule)}
 #chat-heading{font-size:20px;margin:0;letter-spacing:-.03em}
 #chat-log{max-height:min(64dvh,550px);padding:20px;overflow:auto;overscroll-behavior:contain}
