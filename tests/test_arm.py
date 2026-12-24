@@ -49,7 +49,8 @@ class ServoTests(unittest.TestCase):
         self.assertEqual(self.wire.writes, [])
         self.assertEqual([(u['id'], u['model'], u['name']) for u in self.bus.snapshot()['units']],
                          [(1, 'STS3095', 'Shoulder'), (2, 'STS3095', 'Forearm'), (3, 'STS3250', 'Forearm rotation'),
-                          (4, 'STS3215', 'Servo 4'), (5, 'STS3215', 'Servo 5'), (6, 'STS3215', 'Servo 6')])
+                          (4, 'STS3215', 'Servo 4'), (5, 'STS3215', 'Servo 5'), (6, 'STS3215', 'Servo 6'),
+                      (7, 'STS3215', 'Gripper')])
 
     def test_move_confirms_the_goal_and_release_confirms_torque_off(self):
         self.assertIsNone(self.bus.command('move', 1, MOVE, yes))
@@ -257,7 +258,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
     def make(self, **env):
         env = dict(dict(GEM_ARM_DEMO='', GEM_ARM_TOKEN_FILE='/nonexistent'), **env)
         with patch.dict(os.environ, env):
-            return arm.Arm({}, lambda: (self.pose, [0.]*7, time.monotonic()), lambda session: session == self.viewer)
+            return arm.Arm({}, lambda: (self.pose, [0.]*7, time.monotonic(), .03), lambda session: session == self.viewer)
 
     async def ask(self, control, action, bus=None, client=CLIENT, **fields):
         return await control.dispatch(dict(op='arm', action=action, bus=bus, client=client, **fields))
@@ -342,6 +343,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(control.buses['sts'].state['connected'], 'The mirror needs both buses')
         await self.reach(control, 'mirroring')
         await asyncio.sleep(.6)
+        self.assertEqual(control.mirror.state['gap_mm'], 30)
         for actual, wanted in zip(control.mirror.state['actual'], self.pose):
             self.assertAlmostEqual(actual, wanted, delta=.5)
         with self.assertRaisesRegex(ValueError, 'Park the arm'):
@@ -350,7 +352,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(8):
             while control.mirror.running:
                 await asyncio.sleep(.05)
-        self.assertEqual(control.mirror.note, 'Parked. Torque is off.')
+        self.assertEqual(control.mirror.note, 'Parked. Only the elbow is still powered, to hold itself up.')
         await self.ask(control, 'connect', 'sts')
         await self.ask(control, 'disconnect', 'sts')
 

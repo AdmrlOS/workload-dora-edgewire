@@ -65,6 +65,8 @@ class Servo:
     def name(self):
         if self.model == 2825:
             return 'Forearm rotation'
+        if self.id == 7:
+            return 'Gripper'
         return {1: 'Shoulder', 2: 'Forearm'}.get(self.id, f'Servo {self.id}') if self.model == 2569 else f'Servo {self.id}'
 
     @property

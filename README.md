@@ -180,11 +180,11 @@ Choose **Live arm** in the viewer. While the arm mirrors the simulator, the view
 
 ### Mirror the simulator
 
-**Mirror the simulator** makes the real arm copy J1–J7 of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. The gripper is not fitted yet. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
+**Mirror the simulator** makes the real arm copy J1–J7 and the gripper of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
 
 1. Check that the space around the arm is clear and the power cutoff is in reach, then confirm. The arm holds its present pose, moves slowly to the simulated pose and then keeps pace with it.
 2. **Stop** brakes and holds. **Resume** joins the simulator again. The arm also stops and holds if the dashboard that started it closes or loses control. It waits, and then rejoins by itself, while the scene camera or the simulator feed is missing.
-3. **Park** lifts the arm out sideways, lets it hang balanced beside the post with the hand folded above the table and only then releases torque.
+3. **Park** lifts the arm, folds the elbow so that the arm balances in front of the post without touching anything and only then releases torque. The elbow keeps its torque, because it would unfold without it: hold the arm before you cut the servo supply. The jaws close first and let go of anything they hold when the torque goes off.
 
 | Joint | Motor | Zero | Simulated range used |
 |---|---|---|---|
@@ -195,14 +195,17 @@ Choose **Live arm** in the viewer. While the arm mirrors the simulator, the view
 | J5 forearm twist | STS ID 4 | 2048 ticks | −90° to 90° |
 | J6 wrist pitch | STS ID 5 | 2048 ticks | −50° to 75° |
 | J7 wrist roll | STS ID 6 | 2048 ticks | −60° to 60° |
+| PincOpen gripper | STS ID 7 | 4080 ticks, closed | 0 to 60 mm |
 
 The zeros hold only with the position offsets saved in the servos (`OFFSET`). The mirror refuses to start if one has changed. J6 binds near −58°. Near −70°, J7 pinched its own cable against the hand bracket.
 
+The gripper motor turns a crank, so its angle is not proportional to the opening: the first 5 mm take 14° of the motor and the last 5 mm take 8°. `to_jaws` computes it from the dimensions in the PincOpen CAD files. Photographs from the gripper camera agree with it within 2.5 mm. The jaws move with 70% of their torque. When they stop short of their goal they are holding something, and squeeze it with 30%. That never ends the session. A full opening takes about a second, so the simulated jaws slow to 60 mm/s while mirroring. They have not yet gripped a block.
+
 [`body.py`](dora_arm/body.py) holds this map, the limits and a capsule model of the links. [`mirror.py`](dora_arm/mirror.py) runs both buses in one 100 Hz loop. Every step keeps 12 mm between the links and the post, foot, motor housing, clamp, table and each other, including the distance needed to brake. The model does not know about cables, or about anything else placed near the arm.
 
-- While mirroring, the simulated arm accelerates only as fast as these motors can (`BENCH_PACE`). An order takes about a third longer. On 23 December 2026 a pick-and-place path at that pace tracked within 0.7–2.2° RMS per joint, 5.3° at worst, with a peak servo load of 80%. With the wrist fitted, on 24 December, two orders tracked within 0.5–3.2° RMS, 10.7° at worst, with the elbow peaking at 84%. Without the pacing the elbow saturated and fell 30° behind.
+- While mirroring, the simulated arm accelerates only as fast as these motors can (`BENCH_PACE`). An order takes about a third longer. On 23 December 2026 a pick-and-place path at that pace tracked within 0.7–2.2° RMS per joint, 5.3° at worst, with a peak servo load of 80%. With the wrist fitted, on 24 December, two orders tracked within 0.5–3.2° RMS, 10.7° at worst, with the elbow peaking at 84%. Both runs were without the gripper. J2 and J4 have been slowed for its weight, which has not been measured in motion. Without the pacing the elbow saturated and fell 30° behind.
 - The session ends, with the arm holding, if a joint stays 14° from its command (10° at the wrist), a servo stays above 85% load (45% at the wrist, which gets half its torque), or a servo reports a fault, 60 °C or less than 6 V three times in a row.
-- After a power cycle the shoulder drive reports exactly zero until its control loop has closed once. The worker closes it briefly on the present position to obtain the reading. One encoder turn is 45° at the joint, so start with the arm hanging down after a power cycle.
+- After a power cycle the shoulder drive reports exactly zero until its control loop has closed once. The worker closes it briefly on the present position to obtain the reading. One encoder turn is 45° at the joint, so start with the arm hanging straight down after a power cycle. Its parking pose will not do: unfold the elbow by hand first.
 
 ### Teach travel on the supported arm
 

@@ -1,4 +1,4 @@
-"""Move the bench arm in step with the simulated arm.
+"""Move the bench arm and its gripper in step with the simulated arm.
 
 One process owns both motor buses and runs one 100 Hz loop. The parent streams
 simulated joint angles as JSON lines on stdin and reads the arm's state on
@@ -12,8 +12,9 @@ import struct
 import sys
 import time
 
-from .body import (LIMITS, MODELS, NAMES, OFFSET, REST, SERVOS, TICKS, TURNS, Tracker, clearance, clip, from_servo,
-                   from_turns, to_servo, to_turns)
+from .body import (GRIPPER, JAWS_OPEN, LIMITS, MODELS, NAMES, OFFSET, REST, SERVOS, TABLE, TICKS, TURNS, Tracker, over_edge,
+                   clearance, clip, from_jaws, from_servo, from_turns, links, to_jaws, to_servo, to_turns)
+from .model import BENCH_PACE, clamp
 from .serial_port import ArmError
 from .servo_bus import ServoBus, ServoPort, split, word
 from .shoulder import CANable, CLOSED_LOOP, Feedback, IDLE, command, state_frame
@@ -28,22 +29,46 @@ LOAD_TICKS = 20      # Consecutive samples above the joint's LOAD, in % of stall
 # The wrist gets half its torque, enough to move but not to break a caught cable.
 LOAD = 0, 85, 85, 85, 45, 45, 45
 WRIST, WRIST_TORQUE = (4, 5, 6), 500  # Per mille, in servo RAM
+# The jaws need most of their torque to keep pace. Once they stop short of their goal they
+# are holding something, for as long as it takes, and only squeeze it.
+GRIP_TORQUE, SQUEEZE_TORQUE, GRIP_SPEED = 700, 300, BENCH_PACE[-1][0]*1.1
+GRIP_ERROR, GRIP_STILL, GRIP_TICKS = .0005, 6, 4  # m short, servo counts, consecutive samples
+ALL = *SERVOS, GRIPPER
+ELBOW = SERVOS[2]
 STILL = (0.,)*7
 HOT, LOW_VOLTS = 60, 6.0
 SHOULDER_AMPS, SHOULDER_SPEED = 12., 4.  # Rotor turns per second.
 
 
 def PARK(pose):
-    """Lift forward and then sideways, away from the post and table. Open the elbow before the
-    twist can turn it towards the post. Swing down there and come in."""
+    """Get up if the arm is low. Lift forward and then sideways, away from the post and table. Open the elbow before the
+    twist can turn it towards the post. Sink there, fold the elbow and come in where it balances."""
+    up = RISE(pose)
+    pose = up[-1] if up else pose
     lift = max(pose[0], 75)
-    return ((lift, *pose[1:]), (lift, -60, pose[2], *REST[3:]), (lift, -60, *REST[2:]),
-            (REST[0], -60, *REST[2:]), REST)
+    return (*up, (lift, *pose[1:]), (lift, -60, pose[2], 0, *REST[4:]), (lift, -60, REST[2], 0, *REST[4:]),
+            (REST[0], -60, REST[2], 0, *REST[4:]), (REST[0], -60, *REST[2:]), REST)
 
 
 def RISE(pose):
-    """A hanging arm first swings out sideways: the clamp stands in its way forward."""
-    return [(pose[0], -60, *pose[2:])] if pose[0] < 45 and pose[1] > -45 else []
+    """The first moves of a low arm. It swings out sideways: the clamp stands in its way forward.
+    Over the table's edge it lifts forward instead. Just above the table it first bends the
+    elbow to draw the hand straight up, because sideways it would scrape along the top."""
+    if pose[0] > 45 or pose[1] < -45:
+        return []
+    if over_edge(pose):
+        return [(75, *pose[1:])]
+    out = pose[0], -60, *pose[2:3], 0, *pose[4:]
+    if min(end[2] for link in links(pose)[2:4] for end in link) > TABLE+.1:
+        return [(pose[0], -60, *pose[2:]), out]
+
+    def bent(way):
+        return [clip((pose[0], pose[1]-2.5*k, pose[2], pose[3]+way*5*k, *pose[4:])) for k in range(3, 12)]
+
+    def drift(way):
+        (x, y, _), (a, b, _) = (links(q)[2][1] for q in (pose, bent(way)[-1]))
+        return math.hypot(x-a, y-b)
+    return [*bent(min((-1, 1), key=drift)), out]
 
 
 class Motors:
@@ -51,20 +76,21 @@ class Motors:
     def __init__(self, can, sts):
         self.link = self.wire = None
         self.shoulder = Feedback(1)
-        self.actual = list(STILL)
-        self.health = {i: dict(load=0, volts=None, temperature=None) for i in SERVOS}
-        self.silent, self.poor = dict.fromkeys(SERVOS, 0), dict.fromkeys(SERVOS, 0)
+        self.actual, self.gap, self.grip = list(STILL), 0., 0.
+        self.jaws_at, self.short, self.squeeze = 0, 0, SQUEEZE_TORQUE
+        self.health = {i: dict(load=0, volts=None, temperature=None) for i in ALL}
+        self.silent, self.poor = dict.fromkeys(ALL, 0), dict.fromkeys(ALL, 0)
         self.turn = 0
         self.powered = False
         try:
             self.wire = ServoPort(sts, 1_000_000)
             self.bus = ServoBus(self.wire)
-            self.bus.scan(sorted(SERVOS))
+            self.bus.scan(sorted(ALL))
             models = {i: unit.model for i, unit in self.bus.units.items()}
             if models != MODELS:
-                missing = [NAMES[i] for i, servo in enumerate(SERVOS, 1) if servo not in models]
+                missing = [name for name, servo in zip((*NAMES[1:], 'the gripper'), ALL) if servo not in models]
                 raise ArmError(f'No reply from {", ".join(missing)}. Check the servo cables.' if missing else
-                               'Expected STS3095 at IDs 1 and 2, STS3250 at ID 3 and STS3215 at IDs 4 to 6.')
+                               'Expected STS3095 at IDs 1 and 2, STS3250 at ID 3 and STS3215 at IDs 4 to 7.')
             for unit in self.bus.units.values():
                 if unit.issue:
                     raise ArmError(f'{unit.name}: {unit.issue}')
@@ -75,6 +101,7 @@ class Motors:
             for i, servo in enumerate(SERVOS, 1):
                 self.actual[i] = from_servo(servo, self.bus.units[servo].position)
                 self._in_range(i)
+            self.gap = from_jaws(self.bus.units[GRIPPER].position)
             self.link = CANable(can, 500_000)
             self._wake()
         except ArmError:
@@ -129,9 +156,10 @@ class Motors:
                 self.link.send(state_frame(1, IDLE))
             self._hear(.15)
         # One encoder turn is 45 degrees at the joint, so a fresh reference is
-        # only unambiguous with the arm hanging.
-        if woken and abs(self.actual[0]) > 15:
-            raise ArmError('After a power cycle the arm must hang straight down before it can start.')
+        # only unambiguous with the arm hanging. Parked with its elbow folded, it reads the
+        # same as an arm that hangs, 45 degrees away from the truth.
+        if woken and (abs(self.actual[0]) > 15 or abs(self.actual[3]) > 45):
+            raise ArmError('After a power cycle the arm must hang straight down, elbow included, before it can start.')
         self._in_range(0)
 
     def _in_range(self, joint):
@@ -140,17 +168,26 @@ class Motors:
             raise ArmError(f'{NAMES[joint]} reads {self.actual[joint]:.0f}°, outside {low}° to {high}°. '
                            'With torque off, turn the arm back by hand and let it hang.')
 
+    def _set(self, servo, address, data):
+        """Write a torque setting. Repeating one is harmless, and a single reply does get lost."""
+        for last in (False, False, True):
+            try:
+                return self.bus._write(self.bus.units[servo], address, data)
+            except ArmError:
+                if last:
+                    raise
+
     def engage(self):
         """Hold every joint exactly where it is."""
-        self.send(self.actual, STILL)
-        for servo in WRIST:
-            self.bus._write(self.bus.units[servo], 48, split(WRIST_TORQUE))
-        for servo in SERVOS:
-            self.bus._write(self.bus.units[servo], 40, [1])
+        self.send(self.actual, STILL, self.gap)
+        for servo in (*WRIST, GRIPPER):
+            self._set(servo, 48, split(self.squeeze if servo == GRIPPER else WRIST_TORQUE))
+        for servo in ALL:
+            self._set(servo, 40, [1])
         self._limits(SHOULDER_AMPS, SHOULDER_SPEED)
         self.link.send(command(1, 0x0B, struct.pack('<I', 3), struct.pack('<I', 1)))
         time.sleep(.004)
-        self.send(self.actual, STILL)
+        self.send(self.actual, STILL, self.gap)
         time.sleep(.004)
         self.link.send(state_frame(1, CLOSED_LOOP))
         self._hear(.35)
@@ -158,11 +195,11 @@ class Motors:
             raise ArmError('The shoulder did not engage.')
         self.powered = True
 
-    def send(self, pose, velocity):
+    def send(self, pose, velocity, gap):
+        self.grip = gap
         lead = clip([p+v*lag for p, v, lag in zip(pose, velocity, LAG)])
         data = []
-        for i, servo in enumerate(SERVOS, 1):
-            goal = to_servo(servo, lead[i])
+        for servo, goal in (*((s, to_servo(s, angle)) for s, angle in zip(SERVOS, lead[1:])), (GRIPPER, to_jaws(gap))):
             # Acceleration and speed stay open: this loop shapes the motion.
             data += [servo, 0, *split(goal), 0, 0, *split(int(260*TICKS))]
         body = [0xfe, len(data)+4, 0x83, 41, 7, *data]
@@ -171,43 +208,57 @@ class Motors:
         self.link.send(command(1, 0x0C, struct.pack('<f', to_turns(lead[0])), struct.pack('<hh', round(speed*1000), 0)))
 
     def poll(self):
-        """Read the shoulder and the next two servos. Return the joints read."""
+        """Read the shoulder and the next two servos. Return the joints read, without the jaws."""
         self._hear()
         if self.powered:
             if self.shoulder.expired(time.monotonic()):
                 raise ArmError('Shoulder feedback stopped.')
             if self.shoulder.state != CLOSED_LOOP:
                 raise ArmError('The shoulder drive switched itself off.')
-        turn, self.turn = self.turn, (self.turn+2) % len(SERVOS)
-        return [joint for joint in (turn+1, turn+2) if self._read(joint)]
+        turn, self.turn = self.turn, (self.turn+2) % len(ALL)
+        return [i+1 for i in (turn, (turn+1) % len(ALL)) if self._read(ALL[i]) and ALL[i] != GRIPPER]
 
-    def _read(self, joint):
-        servo = SERVOS[joint-1]
+    def _read(self, servo):
+        joint = ALL.index(servo)+1
+        name = 'The gripper' if servo == GRIPPER else NAMES[joint]
         reply = self.bus._transact(servo, 2, [56, 10], 10, .012)
         if reply is None:
             self.silent[servo] += 1
             if self.silent[servo] >= 6:
-                raise ArmError(f'{NAMES[joint]} stopped answering. Check the servo cable.')
+                raise ArmError(f'{name} stopped answering. Check the servo cable.')
             return False
         self.silent[servo] = 0
         status, data = reply
         load = (data[4] | data[5] << 8) & 0x7ff
         load = (load & 0x3ff)/10*(-1 if load & 0x400 else 1)
         volts, hot, fault = data[6]/10, data[7], status | data[9]
-        self.actual[joint] = from_servo(servo, data[0] | data[1] << 8)
+        position = data[0] | data[1] << 8
+        if servo == GRIPPER:
+            self._grip(position)
+        else:
+            self.actual[joint] = from_servo(servo, position)
         self.health[servo] = dict(load=load, volts=volts, temperature=hot)
         # A single odd sample occurs in practice. Act on three in a row.
         self.poor[servo] = self.poor[servo]+1 if fault or hot >= HOT or volts < LOW_VOLTS else 0
         if self.poor[servo] >= 3:
-            raise ArmError(f'{NAMES[joint]}: {volts} V, {hot} °C, fault 0x{fault:02X}.')
+            raise ArmError(f'{name}: {volts} V, {hot} °C, fault 0x{fault:02X}.')
         return True
+
+    def _grip(self, position):
+        self.gap = from_jaws(position)
+        moving = abs(position-self.jaws_at) > GRIP_STILL
+        self.jaws_at = position
+        self.short = 0 if moving or abs(self.gap-self.grip) < GRIP_ERROR else self.short+1
+        torque = SQUEEZE_TORQUE if self.short >= GRIP_TICKS else GRIP_TORQUE
+        if self.powered and torque != self.squeeze and self.bus._transact(GRIPPER, 3, [48, *split(torque)], 0, .012):
+            self.squeeze = torque
 
     def load(self, joint):
         return self.health[SERVOS[joint-1]]['load'] if joint else 0
 
     def freeze(self):
-        """Hold the measured pose, on whichever buses still work."""
-        for part in (lambda: self.send(self.actual, STILL),
+        """Hold the measured pose and the present grip, on whichever buses still work."""
+        for part in (lambda: self.send(self.actual, STILL, self.grip),
                      lambda: self.link.send(command(1, 0x0C, struct.pack('<f', self.shoulder.turns)))):
             try:
                 part()
@@ -215,8 +266,10 @@ class Motors:
                 pass
 
     def release(self):
-        for servo in SERVOS:
-            self.bus._write(self.bus.units[servo], 40, [0])
+        """Let go of the parked arm, except for the elbow, which would unfold."""
+        for servo in ALL:
+            if servo != ELBOW:
+                self._set(servo, 40, [0])
         self.link.send(state_frame(1, IDLE))
         self.powered = False
         self._hear(.15)
@@ -230,14 +283,14 @@ class Motors:
 class DemoMotors:
     """The same interface over an arm that trails its command slightly."""
     def __init__(self, *_):
-        self.actual, self.powered, self.goal = [1., -2., 88., 1., 0., 0., 0.], False, None
-        self.turn, self.health, self.stuck = 0, {}, None
+        self.actual, self.powered, self.goal = [38., -3., 1., 104., 30., -47., 0.], False, None
+        self.turn, self.health, self.stuck, self.gap = 0, {}, None, 0.
 
     def engage(self):
         self.goal, self.powered = self.actual[:], True
 
-    def send(self, pose, velocity):
-        self.goal = list(pose)
+    def send(self, pose, velocity, gap):
+        self.goal, self.gap = list(pose), gap
 
     def poll(self):
         if self.powered:
@@ -269,9 +322,12 @@ class Mirror:
         self.stuck = 0
         self.route, self.over, self.strained = [], [0]*7, [0]*7
         self.error, self.target = 0., list(motors.actual)
+        self.gap = self.wanted = motors.gap
 
-    def pose(self, degrees, speeds, at):
+    def pose(self, degrees, speeds, at, gap):
         self.frame, self.frame_at = (list(degrees), list(speeds)), at
+        if self.phase in ('joining', 'mirroring'):
+            self.wanted = gap
 
     def hold(self):
         if self.phase in ('joining', 'mirroring', 'parking'):
@@ -284,6 +340,7 @@ class Mirror:
     def park(self):
         if self.phase in ('joining', 'mirroring', 'holding'):
             self.phase, self.route, self.stuck = 'parking', list(PARK(self.tracker.pose)), 0
+            self.wanted, self.rise = 0., []
 
     def _stuck(self):
         """Whether the clearance has kept the arm still for half a second."""
@@ -299,8 +356,9 @@ class Mirror:
             self.note = ''
             if self.rise:
                 if max(abs(a-b) for a, b in zip(self.rise[0], self.tracker.pose)) < 5 or self._stuck():
-                    self.rise, self.stuck = [], 0
-                else:
+                    self.stuck = 0
+                    self.rise.pop(0)
+                if self.rise:
                     return self.rise[0], STILL, SLOW
             pose, speeds = self.frame
             age = max(0, min(.05, now-self.frame_at))
@@ -336,7 +394,10 @@ class Mirror:
         if self.phase == 'parked':
             return False
         self.tracker.step(target, moving, dt, speed)
-        self.motors.send(self.tracker.pose, self.tracker.velocity)
+        if self.phase != 'holding' and not self.rise:
+            step = GRIP_SPEED*speed*dt
+            self.gap = clamp(self.wanted, max(0, self.gap-step), min(JAWS_OPEN, self.gap+step))
+        self.motors.send(self.tracker.pose, self.tracker.velocity, self.gap)
         self._check(self.motors.poll())
         self.target = target
         self.error = max(abs(a-b) for a, b in zip(self.motors.actual, target))
@@ -345,7 +406,7 @@ class Mirror:
     def state(self):
         digits = lambda values: [round(v, 2) for v in values]
         return dict(phase=self.phase, note=self.note, target=digits(self.target), command=digits(self.tracker.pose), actual=digits(self.motors.actual),
-                    error=round(self.error, 1), blocked=self.tracker.blocked, health=self.motors.health,
+                    error=round(self.error, 1), gap_mm=round(self.motors.gap*1000, 1), blocked=self.tracker.blocked, health=self.motors.health,
                     clearance_mm=round(clearance(self.motors.actual)*1000))
 
 
@@ -373,7 +434,7 @@ def run(can, sts, source=None, out=sys.stdout):
                 for line in lines:
                     message = json.loads(line)
                     if 'q' in message:
-                        mirror.pose(message['q'], message['v'], message['at'])
+                        mirror.pose(message['q'], message['v'], message['at'], message['gap'])
                     else:
                         dict(hold=mirror.hold, resume=mirror.resume, park=mirror.park)[message['do']]()
             now = time.monotonic()

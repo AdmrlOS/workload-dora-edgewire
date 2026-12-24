@@ -204,7 +204,7 @@ class MirrorLink:
             pose = self.source()
             if pose and pose[2] != sent:
                 sent = pose[2]
-                self.tell(q=pose[0], v=pose[1], at=pose[2])
+                self.tell(q=pose[0], v=pose[1], at=pose[2], gap=pose[3])
             await asyncio.sleep(FEED_SECONDS)
 
     async def _read(self, process, ready):
@@ -217,7 +217,7 @@ class MirrorLink:
                     note = message['failed']
                     continue
                 if self.state['phase'] == 'parked':
-                    note = 'Parked. Torque is off.'
+                    note = 'Parked. Only the elbow is still powered, to hold itself up.'
                 if not ready.done():
                     ready.set_result(None)
         finally:

@@ -104,7 +104,7 @@ class InterlockTests(unittest.IsolatedAsyncioTestCase):
         store.watch('viewer')
         self.assertTrue(skill.mirror_allowed('viewer'))
         self.assertIsNone(skill.mirror_pose())
-        joints = dict(positions=[math.pi/2]+[0.]*7, velocities=[0.]*8)
+        joints = dict(positions=[math.pi/2]+[0.]*6+[.03], velocities=[0.]*8)
         def feed(age=0., **extra):
             store.update('arm/feedback', dict(joints, **extra), time.monotonic()-age)
         feed()
@@ -116,6 +116,7 @@ class InterlockTests(unittest.IsolatedAsyncioTestCase):
                 await skill.dispatch(dict(op='arm', boot='boot', action=action))
         skill.scene.live.return_value = True
         self.assertEqual(skill.mirror_pose()[0], [90, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(skill.mirror_pose()[3], .03)
         feed(replayed=True)
         self.assertIsNone(skill.mirror_pose())
         feed(age=.2)

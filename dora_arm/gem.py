@@ -106,7 +106,8 @@ class Skill:
                 or not self.arm.demo and not self.camera_ready()):
             return None
         f, at = sample
-        return ([math.degrees(v) for v in f['positions'][:7]], [math.degrees(v) for v in f['velocities'][:7]], at)
+        return ([math.degrees(v) for v in f['positions'][:7]], [math.degrees(v) for v in f['velocities'][:7]], at,
+                f['positions'][7])
 
     def frame(self):
         s = self.store.snapshot()
