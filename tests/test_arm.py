@@ -48,7 +48,8 @@ class ServoTests(unittest.TestCase):
     def test_scan_only_reads_and_names_the_joints(self):
         self.assertEqual(self.wire.writes, [])
         self.assertEqual([(u['id'], u['model'], u['name']) for u in self.bus.snapshot()['units']],
-                         [(1, 'STS3095', 'Shoulder'), (2, 'STS3095', 'Forearm'), (3, 'STS3250', 'Forearm rotation')])
+                         [(1, 'STS3095', 'Shoulder'), (2, 'STS3095', 'Forearm'), (3, 'STS3250', 'Forearm rotation'),
+                          (4, 'STS3215', 'Servo 4'), (5, 'STS3215', 'Servo 5'), (6, 'STS3215', 'Servo 6')])
 
     def test_move_confirms_the_goal_and_release_confirms_torque_off(self):
         self.assertIsNone(self.bus.command('move', 1, MOVE, yes))
@@ -251,12 +252,12 @@ class BusSnapshotTests(unittest.TestCase):
 class AccessTests(unittest.IsolatedAsyncioTestCase):
     CLIENT = 'a'*32
     viewer = 'v'
-    pose = [0.]*4
+    pose = [0.]*7
 
     def make(self, **env):
         env = dict(dict(GEM_ARM_DEMO='', GEM_ARM_TOKEN_FILE='/nonexistent'), **env)
         with patch.dict(os.environ, env):
-            return arm.Arm({}, lambda: (self.pose, [0.]*4, time.monotonic()), lambda session: session == self.viewer)
+            return arm.Arm({}, lambda: (self.pose, [0.]*7, time.monotonic()), lambda session: session == self.viewer)
 
     async def ask(self, control, action, bus=None, client=CLIENT, **fields):
         return await control.dispatch(dict(op='arm', action=action, bus=bus, client=client, **fields))
@@ -326,7 +327,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
     async def mirroring(self):
         control = self.make(GEM_ARM_DEMO='1')
         self.addAsyncCleanup(control.mirror.close)
-        self.viewer, self.pose = 'v', [20., -30., 45., 60.]
+        self.viewer, self.pose = 'v', [60., -30., 20., 60., 10., -20., 30.]
         await self.ask(control, 'connect', 'sts')
         await self.ask(control, 'mirror', session='v')
         return control
@@ -361,7 +362,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             await self.reach(control, 'holding')
             await asyncio.sleep(.4)
             held = control.mirror.state['command']
-            self.pose = [40., -30., 45., 60.]
+            self.pose = [80., -30., 30., 70., 10., -20., 30.]
             await asyncio.sleep(.3)
             for a, b in zip(control.mirror.state['command'], held):
                 self.assertAlmostEqual(a, b, delta=.05)

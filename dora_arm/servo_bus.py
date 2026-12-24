@@ -4,7 +4,7 @@ import time
 
 from .serial_port import ArmError, Port
 
-MODELS = {2569: 'STS3095', 2825: 'STS3250'}
+MODELS = {2569: 'STS3095', 2825: 'STS3250', 777: 'STS3215'}
 BAUDS = (1_000_000, 500_000, 115_200, 57_600, 38_400)
 NO_REPLY = 'No servos replied. Check external power, baud and unique IDs.'
 

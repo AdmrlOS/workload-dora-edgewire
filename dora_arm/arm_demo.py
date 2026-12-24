@@ -8,10 +8,11 @@ from .shoulder import CLOSED_LOOP, IDLE
 
 
 class DemoServos:
-    """Register banks of the three servos. A goal is reached at once."""
+    """Register banks of the six servos. A goal is reached at once."""
     def __init__(self):
         self.banks = {}
-        for servo, model, position in ((1, 2569, 1964), (2, 2569, 1320), (3, 2825, 2290)):
+        for servo, model, position in ((1, 2569, 1964), (2, 2569, 1320), (3, 2825, 2290),
+                                       (4, 777, 2048), (5, 777, 2048), (6, 777, 2048)):
             r = bytearray(71)
             r[0:2], r[3:5], r[5], r[8] = b'\x03\x01', bytes(split(model)), servo, 1
             r[11:13], r[13:16], r[18], r[30], r[55] = bytes(split(4095)), bytes([70, 140, 40]), 4, 1, 1

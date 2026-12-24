@@ -1,35 +1,50 @@
 """The bench arm in simulator coordinates: joint map, limits and clearance.
 
-Measured on the staging arm on 2026-12-23 with the scene camera. The arm carries
-J1 to J4. Its forearm ends where the wrist and gripper will be fitted.
+Measured on the staging arm on 2026-12-24 with the scene camera. The arm carries
+J1 to J7. The gripper is not fitted yet: the hand ends at its mounting bracket.
 """
 import math
 
 from .model import GEOMETRY, SHOULDER_HEIGHT, clamp, rotate_local, transform
 
-NAMES = 'J1 shoulder pitch', 'J2 shoulder roll', 'J3 arm twist', 'J4 elbow'
+NAMES = 'J1 shoulder pitch', 'J2 shoulder roll', 'J3 arm twist', 'J4 elbow', \
+    'J5 forearm twist', 'J6 wrist pitch', 'J7 wrist roll'
 TICKS = 4096/360  # STS counts per degree
 TURNS = 1/45      # J1 rotor turns per degree, after the 8:1 gearbox
-SERVOS = 1, 3, 2  # STS IDs of J2, J3 and J4
+SERVOS = 1, 3, 2, 4, 5, 6  # STS IDs of J2 to J7
+MODELS = {1: 2569, 2: 2569, 3: 2825, 4: 777, 5: 777, 6: 777}
+# Position offsets saved in the servos. The zeros below hold only with these.
+OFFSET = {1: 1156, 2: 574, 3: 836, 4: 2973, 5: 1644, 6: 3811}
 # Motor reading at simulated zero, and the sign of simulated degrees.
 SHOULDER_ZERO = -.62305
-ZERO = {1: 2190, 3: 3921-1024, 2: 3101}
-SIGN = {1: -1, 3: 1, 2: -1}
+ZERO = {1: 2190-1156, 2: 2048, 3: 2048, 4: 2048, 5: 2048, 6: 2048}
+SIGN = {1: -1, 2: -1, 3: 1, 4: 1, 5: -1, 6: -1}
 # Degrees. The elbow meets light resistance near 120. Its negative end stays
 # clear of the servo's single-turn boundary. J2 meets its yoke near 30.
-LIMITS = (-45, 150), (-90, 27), (-90, 90), (-85, 115)
-REST = 0, 0, 90, 0  # Hanging beside the post, where releasing torque is safe.
+# J6 binds near -58. J7 pinched its cable against the hand bracket near -70.
+# J1 stays off the side where the power supply and wiring stand on the table.
+LIMITS = (-5, 150), (-90, 27), (-90, 90), (-85, 115), (-90, 90), (-50, 75), (-60, 60)
+# Hanging straight beside the post with the hand folded away from the clamp: the
+# whole arm is longer than the shoulder is high. J1 and J2 swing freely without
+# torque, so the arm has to balance here.
+REST = 3, 0, 90, 0, 90, 70, 0
 # A little more than BENCH_PACE, to close a gap: deg/s and deg/s².
-SPEED = 135, 135, 150, 150
-ACCELERATION = 800, 800, 1100, 1100
+SPEED = 135, 135, 150, 150, 110, 110, 110
+ACCELERATION = 800, 800, 1100, 1100, 600, 600, 600
 
 # Capsules in metres: the links' radii include the printed yokes.
-UPPER, FOREARM = .035, .045
-FOREARM_LENGTH = .17
-POST = (0, 0, .16), (0, 0, SHOULDER_HEIGHT-.05), .022
-FOOT = (0, 0, 0), (0, 0, .12), .04
+UPPER, FOREARM, HAND = .035, .045, .045
+FOREARM_LENGTH = .182  # Elbow to wrist pitch
+HAND_LENGTH = .085     # Wrist roll to the end of the bracket
+# The real shoulder is higher than the simulated one: with the hand resting on the
+# table in two poses, the map put its lowest corner 5 cm below the simulated table.
+TABLE = -.05
+POST = (0, 0, TABLE), (0, 0, SHOULDER_HEIGHT-.05), .022
+FOOT = (0, 0, TABLE), (0, 0, TABLE+.12), .04
+# Two lever clamps hold the foot at the table's far edge, where the arm swings forward.
+CLAMP = (.05, -.04, TABLE+.015), (.1, .05, TABLE+.015), .045
 HOUSING = (0, -.04, SHOULDER_HEIGHT), (0, .05, SHOULDER_HEIGHT), .055
-MARGIN = .012
+MARGIN, SLACK = .012, .004
 
 
 def to_servo(number, degrees):
@@ -53,16 +68,18 @@ def clip(pose):
 
 
 def links(pose):
-    """Centre lines of the upper arm and forearm for four joint angles in degrees."""
+    """Centre lines of the upper arm, forearm and hand for seven joint angles in degrees."""
     frame = (0, 0, 0), (0, 0, 0, 1)
     frames = []
     for offset, axis, angle in zip(GEOMETRY['offsets'], GEOMETRY['axes'], pose):
         frame = transform(frame, offset), rotate_local(frame[1], axis, math.radians(angle))
         frames.append(frame)
-    twist, elbow = frames[2], frames[3]
+    twist, elbow, pitch, roll = frames[2], frames[3], frames[5], frames[6]
     side = -GEOMETRY['offsets'][3][1]
     return ((transform(twist, (0, 0, .07)), transform(twist, (0, 0, -.088))),
-            (transform(elbow, (0, side, 0)), transform(elbow, (0, side, -FOREARM_LENGTH))))
+            (transform(elbow, (0, side, 0)), transform(elbow, (0, side, -FOREARM_LENGTH))),
+            (transform(pitch, (0, -GEOMETRY['offsets'][5][1], 0)),
+             transform(roll, (GEOMETRY['tool_offset'][0], 0, -HAND_LENGTH))))
 
 
 def gap(a, b, c, d):
@@ -78,12 +95,14 @@ def gap(a, b, c, d):
 
 
 def clearance(pose):
-    """Metres between the moving links and the post, foot, motor housing and bench."""
-    upper, forearm = links(pose)
-    nearest = min(forearm[0][2], forearm[1][2])-FOREARM
-    for start, end, radius in (POST, FOOT):
-        nearest = min(nearest, gap(*upper, start, end)-radius-UPPER, gap(*forearm, start, end)-radius-FOREARM)
-    return min(nearest, gap(*forearm, HOUSING[0], HOUSING[1])-HOUSING[2]-FOREARM)
+    """Metres between the moving links and the post, foot, motor housing, table and each other."""
+    upper, forearm, hand = links(pose)
+    nearest = min(forearm[1][2]-FOREARM-TABLE, hand[1][2]-HAND-TABLE, gap(*hand, *upper)-HAND-UPPER)
+    for start, end, radius in (POST, FOOT, CLAMP):
+        nearest = min(nearest, gap(*upper, start, end)-radius-UPPER, gap(*forearm, start, end)-radius-FOREARM,
+                      gap(*hand, start, end)-radius-HAND)
+    return min(nearest, gap(*forearm, HOUSING[0], HOUSING[1])-HOUSING[2]-FOREARM,
+               gap(*hand, HOUSING[0], HOUSING[1])-HOUSING[2]-HAND)
 
 
 class Tracker:
@@ -95,8 +114,9 @@ class Tracker:
     gain = 14  # 1/s
 
     def __init__(self, pose):
-        self.pose, self.velocity = list(pose), [0.]*4
+        self.pose, self.velocity = list(pose), [0.]*len(pose)
         self.blocked = False
+        self.floor = clearance(self.pose)-SLACK
 
     def _braking(self, velocity):
         return [p+v*abs(v)/(2*a) for p, v, a in zip(self.pose, velocity, ACCELERATION)]
@@ -104,7 +124,7 @@ class Tracker:
     def step(self, target, moving, dt, speed=1.):
         """Advance dt seconds towards target, itself moving at the given deg/s."""
         goal, wanted, slower = clip(target), [], []
-        for i in range(4):
+        for i in range(len(goal)):
             error, top, a = goal[i]-self.pose[i], SPEED[i]*speed, ACCELERATION[i]
             # A target pinned at a limit is standing still.
             lead = clamp(moving[i], -top, top) if goal[i] == target[i] else 0
@@ -112,8 +132,9 @@ class Tracker:
             now = self.velocity[i]
             wanted.append(clamp(clamp(lead+approach, -top, top), now-a*dt, now+a*dt))
             slower.append(clamp(0, now-a*dt, now+a*dt))
-        # Inside the margin a step may only open the gap.
-        floor = min(MARGIN, clearance(self.pose))
+        # An arm that starts inside the margin, say with its hand on the table, may only
+        # open the gap. The slack lets it swing through its lowest point.
+        floor = self.floor = min(MARGIN, max(self.floor, clearance(self.pose)-SLACK))
 
         def safe(velocity):
             stop = self._braking(velocity)
@@ -123,11 +144,11 @@ class Tracker:
         self.blocked = not safe(wanted)
         if self.blocked:
             free = slower[:]
-            for i in range(4):
+            for i in range(len(goal)):
                 trial = free[:i]+[wanted[i]]+free[i+1:]
                 if safe(trial):
                     free = trial
-            wanted = free if safe(free) else [0.]*4
+            wanted = free if safe(free) else [0.]*len(goal)
         moved = clip([p+v*dt for p, v in zip(self.pose, wanted)])
         self.velocity = [(b-a)/dt for a, b in zip(self.pose, moved)]
         self.pose = moved

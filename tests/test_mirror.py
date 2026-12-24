@@ -7,13 +7,13 @@ from unittest.mock import patch
 
 from dora_arm import body, mirror
 from dora_arm.arm_demo import DemoServos
-from dora_arm.body import LIMITS, MARGIN, REST, SERVOS, Tracker, clearance, from_servo, to_servo, to_turns
+from dora_arm.body import LIMITS, MARGIN, OFFSET, REST, SERVOS, Tracker, clearance, from_servo, to_servo, to_turns
 from dora_arm.model import HOME
 from dora_arm.serial_port import ArmError
-from dora_arm.servo_bus import split
+from dora_arm.servo_bus import split, word
 from dora_arm.shoulder import CLOSED_LOOP, IDLE
 
-HOME_DEG = [math.degrees(v) for v in HOME[:4]]
+HOME_DEG = [math.degrees(v) for v in HOME[:7]]
 
 
 class BodyTests(unittest.TestCase):
@@ -29,22 +29,40 @@ class BodyTests(unittest.TestCase):
             self.assertGreater(clearance(pose), MARGIN)
 
     def test_the_forearm_through_the_post_is_not_clear(self):
-        self.assertLess(min(clearance((0, 27, 90, e)) for e in range(-85, 116, 5)), 0)
+        self.assertLess(min(clearance((0, 27, 90, e, 0, 0, 0)) for e in range(-85, 116, 5)), 0)
+
+    def test_a_straight_arm_reaches_the_table_and_the_parked_one_does_not(self):
+        # Seen on the bench: parking straight pushed the hand into the table.
+        self.assertLess(clearance((0, 0, 90, 0, 0, 0, 0)), 0)
+        for swing in (-6, 0, 6):
+            hand = body.links([REST[0]+swing, *REST[1:]])[2]
+            self.assertGreater(hand[1][2]-body.HAND-body.TABLE, .02)
+
+    def test_the_parked_arm_balances_when_torque_goes_off(self):
+        # Seen on the bench: J2 fell 28 degrees from a pose with the hand out to one side.
+        _, forearm, hand = body.links(REST)
+        pivot = body.GEOMETRY['offsets'][0][1]+body.GEOMETRY['offsets'][1][1]
+        for point in (*forearm, *hand):
+            self.assertAlmostEqual(point[1], pivot, delta=.01)
+
+    def test_the_hand_folded_back_to_the_upper_arm_is_not_clear(self):
+        straight, folded = (clearance((90, -60, 0, 115, 0, pitch, 0)) for pitch in (0, -75))
+        self.assertLess(folded, straight)
 
     def test_no_target_brings_the_arm_past_its_limits_or_into_the_post(self):
         rng, tracker = random.Random(4), Tracker(REST)
         for i in range(6000):
             if i % 60 == 0:
-                target = [rng.uniform(-200, 200) for _ in range(4)]
-                moving = [rng.uniform(-200, 200) for _ in range(4)]
+                target = [rng.uniform(-200, 200) for _ in range(7)]
+                moving = [rng.uniform(-200, 200) for _ in range(7)]
             pose = tracker.step(target, moving, .01)
             self.assertGreaterEqual(clearance(pose), MARGIN-1e-6)
             for value, (low, high), speed, top in zip(pose, LIMITS, tracker.velocity, body.SPEED):
                 self.assertTrue(low <= value <= high and abs(speed) <= top+1e-6)
 
     def test_it_keeps_up_with_a_moving_target(self):
-        tracker = Tracker([60, -30, 0, 60])
-        wave = lambda t: [60+30*math.sin(3*t), -30, 0, 60+25*math.sin(3*t)]
+        tracker = Tracker([80, -30, 0, 60, 0, 0, 0])
+        wave = lambda t: [80+30*math.sin(3*t), -30, 0, 60+25*math.sin(3*t), 0, 20*math.sin(3*t), 0]
         worst = 0
         for i in range(400):
             t = i*.01
@@ -64,7 +82,7 @@ class MirrorTests(unittest.TestCase):
         for _ in range(round(seconds*100)):
             self.now += .01
             if pose:
-                self.mirror.pose(pose, [0.]*4, self.now)
+                self.mirror.pose(pose, [0.]*7, self.now)
             if not self.mirror.step(.01, self.now):
                 return False
         return True
@@ -82,7 +100,7 @@ class MirrorTests(unittest.TestCase):
 
     def test_a_silent_simulator_stops_the_arm(self):
         self.run_for(6, HOME_DEG)
-        self.mirror.pose([0, 0, 90, 0], [-100., 0, 0, 0], self.now)
+        self.mirror.pose(REST, [-100., 0, 0, 0, 0, 0, 0], self.now)
         self.run_for(1)
         held = self.mirror.tracker.pose[:]
         self.run_for(1)
@@ -95,13 +113,62 @@ class MirrorTests(unittest.TestCase):
         with self.assertRaisesRegex(ArmError, 'J4 elbow'):
             self.run_for(5, HOME_DEG)
 
+    def test_a_wrist_that_strains_ends_the_session_at_a_lower_load_than_the_shoulder(self):
+        # Seen on the bench: the wrist kept pushing against its own cable until it broke.
+        self.motors.load = lambda joint: 48 if joint in (1, 2, 3) else 0
+        self.run_for(3, HOME_DEG)
+        self.motors.load = lambda joint: 48 if joint == 6 else 0
+        with self.assertRaisesRegex(ArmError, 'J7 wrist roll'):
+            self.run_for(1, HOME_DEG)
+
+    def test_it_gets_up_from_hanging_straight_with_the_hand_on_the_table(self):
+        for start in ([-3., 1, 88, 1, 0, 0, 0], [2., 7, 90, -29, 0, 0, 0], [0., -8, 90, -2, 0, -17, 0]):
+            self.motors = mirror.DemoMotors()
+            self.motors.actual = start
+            self.mirror, lowest = mirror.Mirror(self.motors), clearance(start)
+            for _ in range(500):
+                self.run_for(.01, HOME_DEG)
+                self.assertGreater(clearance(self.mirror.tracker.pose), lowest-.005)
+            self.assertEqual(self.mirror.phase, 'mirroring')
+            self.assertGreater(clearance(self.mirror.tracker.pose), MARGIN)
+
+    def test_it_keeps_wide_of_the_clamp_when_it_rises_and_when_it_parks(self):
+        # Seen on the bench: the hand hit the clamp on the way up and on the way down.
+        def off_the_clamp(pose):
+            start, end, radius = body.CLAMP
+            return min(body.gap(*link, start, end) for link in body.links(pose)[1:])-radius-body.HAND
+        for start in (list(REST), [0., 0, 90, 0, 0, 0, 0]):
+            self.motors = mirror.DemoMotors()
+            self.motors.actual = start
+            self.mirror = mirror.Mirror(self.motors)
+            nearest = off_the_clamp(start)
+            for i in range(2000):
+                if i == 600:
+                    self.assertEqual(self.mirror.phase, 'mirroring')
+                    self.mirror.park()
+                if not self.run_for(.01, HOME_DEG):
+                    break
+                self.assertGreater(off_the_clamp(self.mirror.tracker.pose), min(nearest, .03)-.002)
+            self.assertEqual(self.mirror.phase, 'parked')
+
+    def test_it_parks_from_a_pose_that_blocks_the_first_move(self):
+        self.motors.actual = [9., -15., 30., 41., 2., 19., 23.]
+        self.mirror = mirror.Mirror(self.motors)
+        self.mirror.park()
+        self.assertFalse(self.run_for(30))
+
+    def test_it_parks_with_the_elbow_folded_towards_the_post(self):
+        self.run_for(5, [-5, -88, 59, 107, 18, -33, -32])
+        self.mirror.park()
+        self.assertFalse(self.run_for(30))
+
     def test_it_parks_from_any_pose_before_releasing(self):
         rng = random.Random(9)
         for _ in range(12):
             self.setUp()
             self.run_for(4, [rng.uniform(*limit) for limit in LIMITS])
             self.mirror.park()
-            self.assertFalse(self.run_for(20))
+            self.assertFalse(self.run_for(30))
             self.assertFalse(self.motors.powered)
             for a, b in zip(self.motors.actual, REST):
                 self.assertAlmostEqual(a, b, delta=5)
@@ -113,6 +180,7 @@ class Wire(DemoServos):
         super().__init__()
         self.mute = None
         for servo, degrees in zip(SERVOS, pose[1:]):
+            self.banks[servo][31:33] = bytes(split(OFFSET[servo]))
             self.banks[servo][42:44] = self.banks[servo][56:58] = bytes(split(to_servo(servo, degrees)))
 
     def exchange(self, request, seconds):
@@ -128,7 +196,7 @@ class Wire(DemoServos):
 
 class Drive:
     """A GDS68 after power-up: position reads zero until the loop first closes."""
-    def __init__(self, turns=to_turns(0), awake=False, state=IDLE):
+    def __init__(self, turns=to_turns(REST[0]), awake=False, state=IDLE):
         self.turns, self.awake, self.state, self.life, self.queue = turns, awake, state, 0, []
         self.history = []
         self.closed = False
@@ -182,21 +250,24 @@ class MotorTests(unittest.TestCase):
         # Seen on the bench: a hanging arm whose roll servo read -166 degrees.
         drive = Drive()
         with self.assertRaisesRegex(ArmError, 'J2 shoulder roll reads -166'):
-            self.connect(drive, Wire([0, -166.5, 49.8, 27.8]))
+            self.connect(drive, Wire([0, -166.5, 49.8, 27.8, 0, 0, 0]))
         self.assertFalse(drive.awake)
         with self.assertRaisesRegex(ArmError, 'J1 shoulder pitch reads'):
             self.connect(Drive(to_turns(180), awake=True))
 
     def test_engaging_holds_the_measured_pose_and_goals_reach_every_joint(self):
-        pose = [30, -40, 20, 70]
+        pose = [30, -40, 20, 70, 10, -20, 30]
         motors = self.connect(Drive(to_turns(30), awake=True), Wire(pose))
         motors.engage()
         self.assertAlmostEqual(self.drive.turns, to_turns(30), places=3)
         self.assertTrue(all(bank[40] for bank in self.wire.banks.values()))
-        motors.send([35, -45, 10, 80], [0]*4)
+        self.assertEqual({i: word(bank, 48) for i, bank in self.wire.banks.items() if word(bank, 48)},
+                         dict.fromkeys(mirror.WRIST, mirror.WRIST_TORQUE))
+        goal = [35, -45, 10, 80, 20, -30, 40]
+        motors.send(goal, [0]*7)
         for _ in range(4):
             motors.poll()
-        for a, b in zip(motors.actual, [35, -45, 10, 80]):
+        for a, b in zip(motors.actual, goal):
             self.assertAlmostEqual(a, b, delta=.1)
 
     def test_one_odd_reading_is_ignored_and_a_lasting_one_ends_the_session(self):
@@ -219,10 +290,16 @@ class MotorTests(unittest.TestCase):
             for _ in range(20):
                 motors.poll()
 
-    def test_a_moved_servo_zero_is_refused(self):
+    def test_a_changed_servo_zero_is_refused(self):
         wire = Wire()
         wire.banks[1][31:33] = bytes(split(1040))
-        with self.assertRaisesRegex(ArmError, 'position offset'):
+        with self.assertRaisesRegex(ArmError, 'ID 1 has a different zero'):
+            self.connect(wire=wire)
+
+    def test_a_missing_servo_is_named(self):
+        wire = Wire()
+        del wire.banks[6]
+        with self.assertRaisesRegex(ArmError, 'No reply from J7 wrist roll'):
             self.connect(wire=wire)
 
 

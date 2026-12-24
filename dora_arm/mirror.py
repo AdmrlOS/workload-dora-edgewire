@@ -12,30 +12,46 @@ import struct
 import sys
 import time
 
-from .body import (LIMITS, NAMES, REST, SERVOS, TICKS, TURNS, Tracker, clearance, clip, from_servo, from_turns,
-                   to_servo, to_turns)
+from .body import (LIMITS, MODELS, NAMES, OFFSET, REST, SERVOS, TICKS, TURNS, Tracker, clearance, clip, from_servo,
+                   from_turns, to_servo, to_turns)
 from .serial_port import ArmError
-from .servo_bus import ServoBus, ServoPort, split
+from .servo_bus import ServoBus, ServoPort, split, word
 from .shoulder import CANable, CLOSED_LOOP, Feedback, IDLE, command, state_frame
 
 PERIOD = .01
-LAG = 0, .09, .06, .09  # s. Each motor trails a moving goal by this much, so its goal leads by it.
+LAG = 0, .09, .06, .09, .07, .07, .07  # s. Each motor trails a moving goal by this much, so its goal leads by it.
 STALE = .25          # s without a simulated pose before the arm stops and waits.
 SLOW = .35           # Speed factor while joining the simulator or parking.
-ERROR, ERROR_TICKS = 14, 12  # deg between command and encoder, and consecutive samples of it.
-LOAD, LOAD_TICKS = 85, 20    # % of stall torque, likewise.
+# deg between command and encoder, and consecutive samples of it, some 30 ms apart.
+ERROR, ERROR_TICKS = (14, 14, 14, 14, 10, 10, 10), (36, 12, 12, 12, 6, 6, 6)
+LOAD_TICKS = 20      # Consecutive samples above the joint's LOAD, in % of stall torque.
+# The wrist gets half its torque, enough to move but not to break a caught cable.
+LOAD = 0, 85, 85, 85, 45, 45, 45
+WRIST, WRIST_TORQUE = (4, 5, 6), 500  # Per mille, in servo RAM
+STILL = (0.,)*7
 HOT, LOW_VOLTS = 60, 6.0
 SHOULDER_AMPS, SHOULDER_SPEED = 12., 4.  # Rotor turns per second.
-# Lift clear of the post and come down while straightening, then hang.
-PARK = lambda pose: ((min(pose[0], 20), min(pose[1], -35), pose[2], 0), (0, -35, 90, 0), REST)
+
+
+def PARK(pose):
+    """Lift forward and then sideways, away from the post and table. Open the elbow before the
+    twist can turn it towards the post. Swing down there and come in."""
+    lift = max(pose[0], 75)
+    return ((lift, *pose[1:]), (lift, -60, pose[2], *REST[3:]), (lift, -60, *REST[2:]),
+            (REST[0], -60, *REST[2:]), REST)
+
+
+def RISE(pose):
+    """A hanging arm first swings out sideways: the clamp stands in its way forward."""
+    return [(pose[0], -60, *pose[2:])] if pose[0] < 45 and pose[1] > -45 else []
 
 
 class Motors:
-    """All four motors. Every method raises ArmError if the arm's state is in doubt."""
+    """All seven motors. Every method raises ArmError if the arm's state is in doubt."""
     def __init__(self, can, sts):
         self.link = self.wire = None
         self.shoulder = Feedback(1)
-        self.actual, self.samples = [0.]*4, 0
+        self.actual = list(STILL)
         self.health = {i: dict(load=0, volts=None, temperature=None) for i in SERVOS}
         self.silent, self.poor = dict.fromkeys(SERVOS, 0), dict.fromkeys(SERVOS, 0)
         self.turn = 0
@@ -43,15 +59,17 @@ class Motors:
         try:
             self.wire = ServoPort(sts, 1_000_000)
             self.bus = ServoBus(self.wire)
-            self.bus.scan((1, 2, 3))
+            self.bus.scan(sorted(SERVOS))
             models = {i: unit.model for i, unit in self.bus.units.items()}
-            if models != {1: 2569, 2: 2569, 3: 2825}:
-                raise ArmError('Expected STS3095 at IDs 1 and 2 and STS3250 at ID 3.')
+            if models != MODELS:
+                missing = [NAMES[i] for i, servo in enumerate(SERVOS, 1) if servo not in models]
+                raise ArmError(f'No reply from {", ".join(missing)}. Check the servo cables.' if missing else
+                               'Expected STS3095 at IDs 1 and 2, STS3250 at ID 3 and STS3215 at IDs 4 to 6.')
             for unit in self.bus.units.values():
                 if unit.issue:
                     raise ArmError(f'{unit.name}: {unit.issue}')
-                if unit.registers[31:33] != b'\0\0':
-                    raise ArmError('A servo has a temporary position offset. Power-cycle the servos.')
+                if word(unit.registers, 31) != OFFSET[unit.id]:
+                    raise ArmError(f'Servo ID {unit.id} has a different zero from the one measured. Calibrate the arm again.')
             # J1 repeats every 45 degrees, so an arm turned over the top can
             # look like one that hangs. Its servos tell the two apart.
             for i, servo in enumerate(SERVOS, 1):
@@ -124,13 +142,15 @@ class Motors:
 
     def engage(self):
         """Hold every joint exactly where it is."""
-        self.send(self.actual, [0.]*4)
+        self.send(self.actual, STILL)
+        for servo in WRIST:
+            self.bus._write(self.bus.units[servo], 48, split(WRIST_TORQUE))
         for servo in SERVOS:
             self.bus._write(self.bus.units[servo], 40, [1])
         self._limits(SHOULDER_AMPS, SHOULDER_SPEED)
         self.link.send(command(1, 0x0B, struct.pack('<I', 3), struct.pack('<I', 1)))
         time.sleep(.004)
-        self.send(self.actual, [0.]*4)
+        self.send(self.actual, STILL)
         time.sleep(.004)
         self.link.send(state_frame(1, CLOSED_LOOP))
         self._hear(.35)
@@ -151,22 +171,24 @@ class Motors:
         self.link.send(command(1, 0x0C, struct.pack('<f', to_turns(lead[0])), struct.pack('<hh', round(speed*1000), 0)))
 
     def poll(self):
-        """Read the shoulder and the next servo. Return the index of the joint read."""
+        """Read the shoulder and the next two servos. Return the joints read."""
         self._hear()
         if self.powered:
             if self.shoulder.expired(time.monotonic()):
                 raise ArmError('Shoulder feedback stopped.')
             if self.shoulder.state != CLOSED_LOOP:
                 raise ArmError('The shoulder drive switched itself off.')
-        joint = self.turn+1
-        servo = SERVOS[self.turn]
-        self.turn = (self.turn+1) % 3
+        turn, self.turn = self.turn, (self.turn+2) % len(SERVOS)
+        return [joint for joint in (turn+1, turn+2) if self._read(joint)]
+
+    def _read(self, joint):
+        servo = SERVOS[joint-1]
         reply = self.bus._transact(servo, 2, [56, 10], 10, .012)
         if reply is None:
             self.silent[servo] += 1
             if self.silent[servo] >= 6:
                 raise ArmError(f'{NAMES[joint]} stopped answering. Check the servo cable.')
-            return None
+            return False
         self.silent[servo] = 0
         status, data = reply
         load = (data[4] | data[5] << 8) & 0x7ff
@@ -178,14 +200,14 @@ class Motors:
         self.poor[servo] = self.poor[servo]+1 if fault or hot >= HOT or volts < LOW_VOLTS else 0
         if self.poor[servo] >= 3:
             raise ArmError(f'{NAMES[joint]}: {volts} V, {hot} °C, fault 0x{fault:02X}.')
-        return joint
+        return True
 
     def load(self, joint):
         return self.health[SERVOS[joint-1]]['load'] if joint else 0
 
     def freeze(self):
         """Hold the measured pose, on whichever buses still work."""
-        for part in (lambda: self.send(self.actual, [0.]*4),
+        for part in (lambda: self.send(self.actual, STILL),
                      lambda: self.link.send(command(1, 0x0C, struct.pack('<f', self.shoulder.turns)))):
             try:
                 part()
@@ -208,7 +230,7 @@ class Motors:
 class DemoMotors:
     """The same interface over an arm that trails its command slightly."""
     def __init__(self, *_):
-        self.actual, self.powered, self.goal = [1., -2., 88., 1.], False, None
+        self.actual, self.powered, self.goal = [1., -2., 88., 1., 0., 0., 0.], False, None
         self.turn, self.health, self.stuck = 0, {}, None
 
     def engage(self):
@@ -220,8 +242,8 @@ class DemoMotors:
     def poll(self):
         if self.powered:
             self.actual = [a if i == self.stuck else a+(g-a)*.5 for i, (a, g) in enumerate(zip(self.actual, self.goal))]
-        self.turn = self.turn % 3+1
-        return self.turn
+        self.turn = (self.turn+2) % 6
+        return self.turn+1, self.turn+2
 
     def load(self, joint):
         return 0
@@ -242,9 +264,10 @@ class Mirror:
         motors.engage()
         self.tracker = Tracker(motors.actual)
         self.phase, self.note = 'joining', ''
+        self.rise = RISE(motors.actual)
         self.frame = self.frame_at = None
         self.stuck = 0
-        self.route, self.over, self.strained = [], [0]*4, [0]*4
+        self.route, self.over, self.strained = [], [0]*7, [0]*7
         self.error, self.target = 0., list(motors.actual)
 
     def pose(self, degrees, speeds, at):
@@ -260,43 +283,52 @@ class Mirror:
 
     def park(self):
         if self.phase in ('joining', 'mirroring', 'holding'):
-            self.phase, self.route = 'parking', list(PARK(self.tracker.pose))
+            self.phase, self.route, self.stuck = 'parking', list(PARK(self.tracker.pose)), 0
+
+    def _stuck(self):
+        """Whether the clearance has kept the arm still for half a second."""
+        still = self.tracker.blocked and max(map(abs, self.tracker.velocity)) < 1
+        self.stuck = self.stuck+1 if still else 0
+        return self.stuck > 50
 
     def _target(self, now):
         if self.phase in ('joining', 'mirroring'):
             if self.frame is None or now-self.frame_at > STALE:
                 self.phase, self.note = 'joining', 'Waiting for the simulator.'
-                return self.tracker._braking(self.tracker.velocity), [0.]*4, SLOW
+                return self.tracker._braking(self.tracker.velocity), STILL, SLOW
             self.note = ''
+            if self.rise:
+                if max(abs(a-b) for a, b in zip(self.rise[0], self.tracker.pose)) < 5 or self._stuck():
+                    self.rise, self.stuck = [], 0
+                else:
+                    return self.rise[0], STILL, SLOW
             pose, speeds = self.frame
             age = max(0, min(.05, now-self.frame_at))
             target = [p+v*age for p, v in zip(pose, speeds)]
             if self.phase == 'joining':
                 goal = clip(target)
                 # A pose too close to the post is never reached. Stop beside it.
-                still = self.tracker.blocked and max(map(abs, self.tracker.velocity)) < 1
-                self.stuck = self.stuck+1 if still else 0
-                if max(abs(a-b) for a, b in zip(goal, self.tracker.pose)) < 4 or self.stuck > 50:
+                if max(abs(a-b) for a, b in zip(goal, self.tracker.pose)) < 4 or self._stuck():
                     self.phase = 'mirroring'
             return target, speeds, 1. if self.phase == 'mirroring' else SLOW
         if self.phase == 'parking':
-            if len(self.route) > 1 and max(abs(a-b) for a, b in zip(self.route[0], self.tracker.pose)) < 3:
+            if len(self.route) > 1 and (
+                    max(abs(a-b) for a, b in zip(self.route[0], self.tracker.pose)) < 3 or self._stuck()):
+                self.stuck = 0
                 self.route.pop(0)
             elif max(abs(a-b) for a, b in zip(self.route[0], self.tracker.pose)) < .2 and len(self.route) == 1 \
                     and max(abs(a-b) for a, b in zip(REST, self.motors.actual)) < 5:
                 self.motors.release()
                 self.phase = 'parked'
-        return self.route[0], [0.]*4, SLOW
+        return self.route[0], STILL, SLOW
 
-    def _check(self, joint):
+    def _check(self, joints):
         """Compare the encoders with the command, and act on a sustained difference."""
-        for i in (0, joint):
-            if i is None:
-                continue
+        for i in (0, *joints):
             error = abs(self.motors.actual[i]-self.tracker.pose[i])
-            self.over[i] = self.over[i]+1 if error > ERROR else 0
-            self.strained[i] = self.strained[i]+1 if i and abs(self.motors.load(i)) > LOAD else 0
-            if self.over[i] >= (ERROR_TICKS*3 if i == 0 else ERROR_TICKS) or self.strained[i] >= LOAD_TICKS:
+            self.over[i] = self.over[i]+1 if error > ERROR[i] else 0
+            self.strained[i] = self.strained[i]+1 if i and abs(self.motors.load(i)) > LOAD[i] else 0
+            if self.over[i] >= ERROR_TICKS[i] or self.strained[i] >= LOAD_TICKS:
                 raise ArmError(f'{NAMES[i]} is {error:.0f}° from its command. Something is in the way.')
 
     def step(self, dt, now):

@@ -115,7 +115,7 @@ class InterlockTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, 'camera'):
                 await skill.dispatch(dict(op='arm', boot='boot', action=action))
         skill.scene.live.return_value = True
-        self.assertEqual(skill.mirror_pose()[0], [90, 0, 0, 0])
+        self.assertEqual(skill.mirror_pose()[0], [90, 0, 0, 0, 0, 0, 0])
         feed(replayed=True)
         self.assertIsNone(skill.mirror_pose())
         feed(age=.2)

@@ -160,7 +160,7 @@
       }
     }
     const radians=q.map((v,i)=>(bases[i]+round(v??0))*Math.PI/180);
-    renderer.setState([...radians,0,0,0,.04],current.arm.geometry,null,{});
+    renderer.setState([...radians,...Array(7-radians.length).fill(0),.04],current.arm.geometry,null,{});
   }
   new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;if(visible)render();}).observe($('encoder-view').parentElement);
   function render(){
@@ -171,7 +171,7 @@
       show($('encoder-mode'),'Live encoders');
       show($('encoder-status'),'Up to '+arm.mirror.state.error.toFixed(1)+'° behind');
       $('encoder-help').hidden=true;
-      draw(live,[0,0,0,0]);
+      draw(live,live.map(()=>0));
       return;
     }
     const q=preview||degrees();

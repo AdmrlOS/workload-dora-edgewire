@@ -42,10 +42,11 @@ GEOMETRY = dict(
     },
 )
 PERIOD = 0.005
-# What the four motors on the bench arm sustain, measured with the arm moving all
-# four at once on the 7.4 V servo supply: speed in rad/s and acceleration in rad/s².
+# What the motors on the bench arm sustain, J1 to J4 measured moving together on
+# the 7.4 V servo supply: speed in rad/s and acceleration in rad/s².
 # The simulated arm keeps to this while the real one copies it.
-BENCH_PACE = [(2.1, 10.5), (2.1, 10.5), (2.3, 14.), (2.3, 14.)]
+BENCH_PACE = [(2.1, 10.5), (2.1, 10.5), (2.3, 14.), (2.3, 14.),
+              (1.6, 8.), (1.6, 8.), (1.6, 8.)]
 JOINT_FLOOR, TIP_FLOOR = .045, .024
 
 
@@ -189,7 +190,7 @@ class ArmController:
         return True
 
     def _pace(self, wanted, now):
-        """Ramp the first four joints as the bench motors can, and brake in time."""
+        """Ramp the joints as the bench motors can, and brake in time."""
         dt = clamp(now-self.servo_at, 0, .02)
         for i, (speed, ramp) in enumerate(BENCH_PACE):
             limit = speed

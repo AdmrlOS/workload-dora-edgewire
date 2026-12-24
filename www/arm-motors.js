@@ -51,7 +51,8 @@
   const sceneReady=()=>typeof feeds!=='undefined'&&feeds.head?.sceneLive?.()===true;
   const sceneWarning='Live scene camera required for motor control. Check the camera connection.';
   const axis=(name,u)=>name==='can'?'J1 shoulder pitch':
-    ({'1:STS3095':'J2 shoulder roll','2:STS3095':'J4 elbow','3:STS3250':'J3 upper arm twist'})[u.id+':'+u.model];
+    ({'1:STS3095':'J2 shoulder roll','2:STS3095':'J4 elbow','3:STS3250':'J3 upper arm twist',
+      '4:STS3215':'J5 forearm twist','5:STS3215':'J6 wrist pitch','6:STS3215':'J7 wrist roll'})[u.id+':'+u.model];
   const reading=(name,u)=>name==='can'?u.turns:u.position;
   const raw=(name,n)=>!Number.isFinite(n)?'—':name==='can'?n.toFixed(4)+' rotor turns':n+' ticks';
   const taught=u=>!u.estimate_unavailable&&u.limits?.ready===true&&Number.isFinite(u.limits.negative)&&

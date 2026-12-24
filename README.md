@@ -136,7 +136,7 @@ The seven angles in radians are shoulder pitch, shoulder roll, upper arm twist, 
 
 The camera entries in `GEOMETRY` contain estimated optical centres in metres, forward and up vectors, resolution and a nominal 102° horizontal field of view. Adjust them to match the built mounts. The bench camera is offset to keep the shoulder clear of the pickup area. The wrist offset is relative to joint 7.
 
-[Manual motor control](#control-the-physical-motors) covers four motors and is separate from the simulator. The next hardware step is a calibrated driver for the whole arm in place of the simulator node. It still needs verified absolute joint references, a measured gripper conversion and collision checks. Verify those on the assembled arm before enabling actuation. Keep simulated trajectories and recordings separate from physical commands. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
+[Manual motor control](#control-the-physical-motors) covers seven motors and is separate from the simulator. The next hardware step is a calibrated driver for the whole arm in place of the simulator node. It still needs verified absolute joint references, a measured gripper conversion and collision checks. Verify those on the assembled arm before enabling actuation. Keep simulated trajectories and recordings separate from physical commands. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
 
 ## Control the physical motors
 
@@ -145,7 +145,7 @@ The **Physical arm** panel makes the real arm [copy the simulated one](#mirror-t
 | Bus | USB adapter | Motors |
 | --- | --- | --- |
 | CAN, 500 kbit/s | CANable 2 with SLCAN firmware `b158aa7` | SteadyWin GIM6010-8 (GDS68-DE), shoulder pitch |
-| Feetech STS, 1,000,000 baud | Waveshare Bus Servo Adapter (A) | STS3095 ID 1 shoulder, STS3095 ID 2 forearm, STS3250 ID 3 forearm rotation |
+| Feetech STS, 1,000,000 baud | Waveshare Bus Servo Adapter (A) | STS3095 ID 1 shoulder, STS3095 ID 2 forearm, STS3250 ID 3 forearm rotation, STS3215 IDs 4 to 6 wrist |
 
 Motor control is off by default. On the staging Orin, **Live arm → Open motor controls** uses the active Admiral session. Opening the panel warms the reliable connection and sends no motor command. Then choose **Mirror the simulator**. Moving one motor by hand needs two taught marks per joint.
 
@@ -180,24 +180,29 @@ Choose **Live arm** in the viewer. While the arm mirrors the simulator, the view
 
 ### Mirror the simulator
 
-**Mirror the simulator** makes the four fitted joints copy J1–J4 of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. The forearm twist, wrist and gripper are not fitted yet, so the real tool tip does not match the simulated one. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
+**Mirror the simulator** makes the real arm copy J1–J7 of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. The gripper is not fitted yet. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
 
 1. Check that the space around the arm is clear and the power cutoff is in reach, then confirm. The arm holds its present pose, moves slowly to the simulated pose and then keeps pace with it.
 2. **Stop** brakes and holds. **Resume** joins the simulator again. The arm also stops and holds if the dashboard that started it closes or loses control. It waits, and then rejoins by itself, while the scene camera or the simulator feed is missing.
-3. **Park** lifts the arm clear of the post, lets it hang and only then releases torque.
+3. **Park** lifts the arm out sideways, lets it hang balanced beside the post with the hand folded above the table and only then releases torque.
 
 | Joint | Motor | Zero | Simulated range used |
 |---|---|---|---|
-| J1 shoulder pitch | CAN node 1 | −0.623 rotor turns | −45° to 150° |
-| J2 shoulder roll | STS ID 1 | 2190 ticks | −90° to 27° |
-| J3 arm twist | STS ID 3 | 2897 ticks | −90° to 90° |
-| J4 elbow | STS ID 2 | 3101 ticks | −85° to 115° |
+| J1 shoulder pitch | CAN node 1 | −0.623 rotor turns | −5° to 150° |
+| J2 shoulder roll | STS ID 1 | 1034 ticks | −90° to 27° |
+| J3 arm twist | STS ID 3 | 2048 ticks | −90° to 90° |
+| J4 elbow | STS ID 2 | 2048 ticks | −85° to 115° |
+| J5 forearm twist | STS ID 4 | 2048 ticks | −90° to 90° |
+| J6 wrist pitch | STS ID 5 | 2048 ticks | −50° to 75° |
+| J7 wrist roll | STS ID 6 | 2048 ticks | −60° to 60° |
 
-[`body.py`](dora_arm/body.py) holds this map, the limits and a capsule model of the links. [`mirror.py`](dora_arm/mirror.py) runs both buses in one 100 Hz loop. Every step keeps 12 mm between the links and the post, foot, motor housing and bench, including the distance needed to brake. The model does not know about cables, or about anything else placed near the arm.
+The zeros hold only with the position offsets saved in the servos (`OFFSET`). The mirror refuses to start if one has changed. J6 binds near −58°. Near −70°, J7 pinched its own cable against the hand bracket.
 
-- While mirroring, the simulated arm accelerates only as fast as these motors can (`BENCH_PACE`). An order takes about a third longer. On 23 December 2026 a pick-and-place path at that pace tracked within 0.7–2.2° RMS per joint, 5.3° at worst, with a peak servo load of 80%. Without the pacing the elbow saturated and fell 30° behind.
-- The session ends, with the arm holding, if a joint stays 14° from its command, a servo stays above 85% load, or a servo reports a fault, 60 °C or less than 6 V three times in a row.
-- After a power cycle the shoulder drive reports exactly zero until its control loop has closed once. The worker closes it briefly on the present position to obtain the reading. One encoder turn is 45° at the joint, so start with the arm hanging straight down after a power cycle.
+[`body.py`](dora_arm/body.py) holds this map, the limits and a capsule model of the links. [`mirror.py`](dora_arm/mirror.py) runs both buses in one 100 Hz loop. Every step keeps 12 mm between the links and the post, foot, motor housing, clamp, table and each other, including the distance needed to brake. The model does not know about cables, or about anything else placed near the arm.
+
+- While mirroring, the simulated arm accelerates only as fast as these motors can (`BENCH_PACE`). An order takes about a third longer. On 23 December 2026 a pick-and-place path at that pace tracked within 0.7–2.2° RMS per joint, 5.3° at worst, with a peak servo load of 80%. With the wrist fitted, on 24 December, two orders tracked within 0.5–3.2° RMS, 10.7° at worst, with the elbow peaking at 84%. Without the pacing the elbow saturated and fell 30° behind.
+- The session ends, with the arm holding, if a joint stays 14° from its command (10° at the wrist), a servo stays above 85% load (45% at the wrist, which gets half its torque), or a servo reports a fault, 60 °C or less than 6 V three times in a row.
+- After a power cycle the shoulder drive reports exactly zero until its control loop has closed once. The worker closes it briefly on the present position to obtain the reading. One encoder turn is 45° at the joint, so start with the arm hanging down after a power cycle.
 
 ### Teach travel on the supported arm
 
