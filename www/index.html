@@ -1,21 +1,17 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GEM arm · Dora × Admiral EdgeWire</title><link rel="icon" href="/dora-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script src="/cameras.js" defer></script><script src="/arm-gl.js" defer></script><script src="/datagram-transport.js" defer></script><script src="/auth-ui.js" defer></script><script src="/recording.js" defer></script><script src="/app.js" defer></script><script src="/gem-policy.js" defer></script><script src="/arm-motors.js" defer></script><script src="/teleop.js" defer></script><script src="/arm-encoders.js" defer></script><script src="/fulfilment.js" defer></script><script src="/gem-handoff.js" defer></script></head>
-<body><header><div class="demo-brands">
+<body class="connecting"><header><div class="demo-brands">
 <a class="runtime-brand" href="/" aria-label="Dora arm controls"><span class="brand-role">Robot runtime</span><img src="/dora-logo.svg" alt="dora-rs" width="354" height="75"></a>
 <div class="transport-brand"><span class="brand-role">Remote connection</span><div class="transport-name"><img src="/admiral-logo-ink.svg" alt="Admiral"><span>EdgeWire</span></div></div>
 </div><div id="connected-device" class="connected-device" hidden><a id="connected-device-name" target="_blank" rel="noopener noreferrer"></a><small id="connected-device-path">Awaiting EdgeWire authentication</small></div><span id="connection" class="badge">Connecting</span><details id="gateway-login" class="connection-menu" hidden><summary><span id="connection-summary">Connect</span><span aria-hidden="true">⌄</span></summary><form id="gateway-form" class="connection-body"><label id="gateway-label" for="access-token">Connect to your Admiral device</label><p id="gateway-description">Enter a short-lived EdgeWire token for this device's arm-realtime service.</p><div id="token-login" class="login-row"><input id="access-token" type="password" autocomplete="off" placeholder="admrl_ew_…" aria-label="EdgeWire access token"><button id="gateway-connect" class="primary" type="submit">Connect over QUIC →</button></div><div id="admiral-login" hidden><div class="login-row"><button id="admiral-signin" type="button" class="primary">Sign in with Admiral ↗</button><button id="admiral-connect" type="button" class="primary" hidden>Connect to robot →</button><button id="admiral-signout" type="button" hidden>Sign out</button></div><p id="auth-status" role="status"></p><div id="auth-approval" hidden><a id="admiral-approve" target="_blank" rel="noopener noreferrer">Continue sign-in in Admiral ↗</a><span>Check code <b id="auth-code"></b></span><button id="admiral-cancel" type="button">Cancel sign-in</button></div><small class="auth-memory">Sign-in stays in this app until you quit or sign out. Account and EdgeWire tokens stay in the app.</small></div><div id="device-details" class="device-details" hidden><span>Admiral device</span><code id="connected-device-id"></code><small id="connected-device-service"></small><small id="connected-device-verification"></small></div><p id="gateway-status" role="status"></p></form></details></header><main>
 <section id="console-bar" hidden aria-label="Arm workspace">
-  <nav aria-label="Control mode">
-    <button id="mode-manual" aria-pressed="true">Teleoperate</button>
-    <button id="mode-tasks" aria-pressed="false">VLA &amp; tasks</button>
-  </nav>
+  <button id="manual-policies" aria-controls="gh-setup">VLA preview</button>
   <div class="console-state"><b id="manual-state"></b><span id="manual-status" role="status"></span><button id="manual-claim" hidden>Take control</button></div>
   <div id="manual-power" role="group" aria-label="Arm power and parking" hidden>
     <button id="manual-resume" hidden title="Prepare for a new gesture. This button sends no motor command.">Return to controls</button>
     <button id="manual-park" disabled>Park</button>
     <button id="manual-release" disabled>Release torque</button>
   </div>
-  <button id="task-mirror" hidden>Mirror tasks on arm</button>
   <button id="manual-stop" title="Stop physical motion and hold torque (Esc)"><span aria-hidden="true">■</span> Stop &amp; hold</button>
 </section>
 <div class="intro"><div><h1 id="model-name">GEM arm simulator</h1><p class="subtitle"><span id="model-info">7 joints · PincOpen gripper</span> · Two-camera pick &amp; place</p></div><div class="demo-actions"><button id="scene-switch" hidden disabled>Ball demo</button><button id="shuffle-blocks" hidden disabled>Shuffle blocks</button><button id="claim-control" hidden>Take control</button><button id="gem-run" class="primary" disabled>Run ACT pickup →</button><button type="button" id="scene-random" class="quiet" hidden disabled>Random ball</button><a class="text-link" id="encoder-link" href="#motors" hidden>Live arm</a><a class="text-link" id="gem-link" href="#gh-setup">Physical GEM</a><button type="button" id="disconnect-viewer" hidden title="Close the viewer connection. Running tasks continue on the device.">Disconnect viewer</button><p id="demo-progress" role="status" hidden></p></div></div>
@@ -142,9 +138,9 @@
   <div id="chat-log" role="log"></div>
 </dialog>
 <div id="manual-readme" class="manual-only">
-  <strong>Drag the model or either camera to move the gripper.</strong> Hold to move, release to brake. Torque stays on.
+  <strong>Drag either USB camera view to move the gripper.</strong> Hold to move, release to brake. Torque stays on.
 </div>
-<div class="studio"><section class="viewport-panel"><div class="panel-heading"><p class="eyebrow">01 / 3D WORKSPACE</p><div class="view-modes"><button id="tray-view" hidden aria-pressed="false">Tray view</button><button id="drive-mode" class="primary" aria-pressed="true">Drive tool</button><button id="orbit-mode" aria-pressed="false">Orbit / select joints</button></div></div><div class="scene"><canvas tabindex="0" id="arm" aria-label="Select a joint or tool and drag to command it. Joint sliders provide a keyboard alternative."></canvas><div class="manual-only" id="arm-hud"><b id="pose-source"></b><span id="clearance"></span></div><div class="scene-hud"><span id="gem-hud">DEVICE-SIDE SIMULATION</span><b id="ball-state">Waiting for ball state</b></div><div id="scene-overlay">Connecting to the Dora arm…</div><div class="scene-caption"><span id="selection-label">Drive mode · drag to steer the gripper</span><span>ALT-DRAG TO ORBIT · SCROLL TO ZOOM</span></div></div>
+<div class="studio"><section class="viewport-panel"><div class="panel-heading"><p class="eyebrow"><span class="sim-title">01 / 3D WORKSPACE</span><span class="manual-only">01 / ARM POSITION · READ ONLY</span></p><div class="view-modes"><button id="tray-view" hidden aria-pressed="false">Tray view</button><button id="drive-mode" class="primary" aria-pressed="true">Drive tool</button><button id="orbit-mode" aria-pressed="false">Orbit / select joints</button></div></div><div class="scene"><canvas tabindex="0" id="arm" aria-label="Select a joint or tool and drag to command it. Joint sliders provide a keyboard alternative."></canvas><div class="manual-only" id="arm-hud"><b id="pose-source"></b><span id="pose-hint"></span><span id="clearance"></span></div><div class="scene-hud"><span id="gem-hud">DEVICE-SIDE SIMULATION</span><b id="ball-state">Waiting for ball state</b></div><div id="scene-overlay">Connecting to the Dora arm…</div><div class="scene-caption"><span id="selection-label">Drive mode · drag to steer the gripper</span><span>ALT-DRAG TO ORBIT · SCROLL TO ZOOM</span></div></div>
 </section>
   <div class="camera-bank">
     <div class="panel-heading"><p class="eyebrow">02 / CAMERAS</p><span id="render-state"></span></div>
@@ -223,7 +219,6 @@
   </details>
   <div id="gemHandoff"></div>
 </section>
-<button type="button" id="motor-options" hidden aria-controls="motors" aria-expanded="false">Motor setup</button>
 <section id="motors" class="motors" aria-labelledby="motors-heading" hidden>
   <div class="packing-head"><h2 id="motors-heading">Physical arm</h2><span id="motors-mode" class="badge"></span></div>
   <div class="motor-layout">

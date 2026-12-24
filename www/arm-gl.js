@@ -43,7 +43,7 @@ window.ArmView = class ArmView {
     if(this.head)return;
     let drag=null;
     canvas.addEventListener('pointerdown',e=>{
-      if(!this.q||this.head||drag||e.isPrimary===false)return;
+      if(this.manual||!this.q||this.head||drag||e.isPrimary===false)return;
       canvas.focus?.();
       const hit=!e.altKey&&e.button===0?(!this.physical&&(this.pov||this.driveMode)?{kind:'drive',label:'Drive gripper · drag across the tray'}:this.pick(e.clientX,e.clientY)):null;
       if(hit){this.selected=hit;this.onSelect?.(hit);this.draw();}
@@ -53,13 +53,8 @@ window.ArmView = class ArmView {
       if(drag){drag.pointerId=e.pointerId;canvas.setPointerCapture(e.pointerId);}e.preventDefault();
     });
     const movePointer=e=>{
-      if(!drag||e.pointerId!==drag.pointerId)return;
+      if(this.manual||!drag||e.pointerId!==drag.pointerId)return;
       drag.lastX=e.clientX;drag.lastY=e.clientY;
-      if(this.manual&&drag.kind!=='orbit'){
-        if(e.buttons!==undefined&&!(e.buttons&1)){this.cancelInteraction();return;}
-        this.onEdit?.({phase:'move',kind:drag.kind,index:drag.index,dx:e.clientX-drag.x,dy:drag.y-e.clientY});
-        return;
-      }
       if(drag.kind==='orbit'){this.yaw=drag.yaw+(e.clientX-drag.x)*.008;this.pitch=Math.max(.15,Math.min(1.3,drag.pitch+(e.clientY-drag.y)*.006));this.draw();return;}
       if(drag.kind==='drive'){
         const normalize=v=>{const n=Math.hypot(v[0],v[1])||1;return [v[0]/n,v[1]/n,0];};
@@ -90,7 +85,7 @@ window.ArmView = class ArmView {
     canvas.addEventListener('pointercancel',e=>finish(e,true));
     canvas.addEventListener('lostpointercapture',e=>finish(e,true));
     canvas.addEventListener('contextmenu',e=>e.preventDefault());
-    canvas.addEventListener('wheel',e=>{e.preventDefault();if(this.pov)return;this.distance=Math.max(.4,Math.min(4,this.distance+e.deltaY*.001));this.draw();},{passive:false});
+    canvas.addEventListener('wheel',e=>{if(this.manual)return;e.preventDefault();if(this.pov)return;this.distance=Math.max(.4,Math.min(4,this.distance+e.deltaY*.001));this.draw();},{passive:false});
   }
   I(){return [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];}
   mul(a,b){const c=Array(16).fill(0);for(let j=0;j<4;j++)for(let i=0;i<4;i++)for(let k=0;k<4;k++)c[j*4+i]+=a[k*4+i]*b[j*4+k];return c;}

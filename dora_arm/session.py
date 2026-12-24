@@ -70,6 +70,8 @@ class ControlSession:
                 if not self.captures or state.get('runtime') != 'dora' or not state['arm']['simulated']:
                     raise ValueError('The Dora simulator recorder is unavailable')
                 motors = state.get('gem', {}).get('arm') or {}
+                if motors.get('admiral') and action != 'stop':
+                    raise ValueError('Simulator recordings are disabled on the physical arm.')
                 if action == 'replay' and (motors.get('mirror') or {}).get('running') and not motors.get('demo'):
                     raise ValueError('Park the physical arm before replay')
                 if action == 'replay' and state.get('gem', {}).get('active'):
@@ -85,7 +87,10 @@ class ControlSession:
             try:
                 if self.captures and self.captures.blocks_motion and (data.get('enabled') or data.get('reset_scene') or data.get('block_action')):
                     raise ValueError('Stop replay before moving the arm')
-                if not self.store.snapshot()['healthy']: raise ValueError('Dora feedback is not healthy')
+                state = self.store.snapshot()
+                if not state['healthy']: raise ValueError('Dora feedback is not healthy')
+                if (state.get('gem', {}).get('arm') or {}).get('admiral') and 'manual' not in data:
+                    raise ValueError('Simulator targets are disabled on the physical arm.')
                 token = data.get('freshness_token')
                 deadline = next((expiry for value, expiry in self.challenges if value == token), 0.0)
                 result = self.gate.submit(self.id, data, deadline)

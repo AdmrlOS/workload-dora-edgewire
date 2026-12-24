@@ -57,7 +57,8 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
     def request(self, **updates):
         token = self.tick()
         request = dict(op='arm', action='manual', gesture='b'*32, session=self.viewer.id, boot='boot',
-                       feedback_ms=self.arm.state['arm']['feedback_ms'], client='a'*32, freshness_token=token)
+                       feedback_ms=self.arm.state['arm']['feedback_ms'], client='a'*32, freshness_token=token,
+                       source='wrist' if updates.get('wrist') else 'head')
         return {**request, **updates}
 
     async def begin(self, **updates):
@@ -113,6 +114,7 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_release_during_start_and_takeover_cancel_a_pending_grant(self):
         for i, takeover in enumerate((False, True)):
+            await asyncio.sleep(.002)
             async def interrupted():
                 self.link.process = Mock()
                 if takeover:
@@ -121,8 +123,7 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
                     self.gate.release('other')
                     self.gate.claim(self.viewer.id)
                 else:
-                    self.viewer.handle(dict(type='target', positions=HOME, sequence=1,
-                                            enabled=False, freshness_token=self.tick()))
+                    self.viewer.handle(dict(type='gem_stop', run_id='arm'))
 
             self.link.process = None
             self.arm._start_worker = AsyncMock(side_effect=interrupted)
@@ -130,50 +131,45 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
                 await self.begin(gesture=f'{i:032x}')
             self.assertIsNone(self.gate.manual)
             self.assertIsNone(self.arm.gesture)
-        self.link.tell.assert_not_called()
-
-    async def test_stop_cancels_cold_task_start_and_rejects_delayed_retries(self):
-        async def interrupted():
-            self.assertTrue(self.link.direct)
-            self.skill.stop('arm')
-            self.link.process = Mock()
-
-        self.link.process = None
-        self.arm._start_worker = AsyncMock(side_effect=interrupted)
-        req = self.request(action='mirror')
-        with self.assertRaisesRegex(ValueError, 'interrupted'):
-            await self.skill.dispatch(req, from_agent=True)
-        self.assertTrue(self.link.direct)
-        with self.assertRaisesRegex(ValueError, 'expired'):
-            await self.skill.dispatch(req, from_agent=True)
+        # Release while the reliable start is pending sends Stop. Losing
+        # ownership cancels the grant without issuing another motor command.
         self.link.tell.assert_called_once_with(do='hold')
 
-    async def test_delayed_task_start_cannot_take_over_after_a_manual_release(self):
-        delayed = self.request(action='mirror')
-        await self.begin()
-        self.viewer.handle(dict(type='target', positions=HOME, sequence=1,
-                                enabled=False, freshness_token=self.tick()))
-        self.arm._manual_feed()
-        with self.assertRaisesRegex(ValueError, 'expired'):
-            await self.skill.dispatch(delayed, from_agent=True)
-        self.link.tell.assert_called_with(do='hold')
-        await asyncio.sleep(.003)
-        request = self.request(action='mirror')
-        await self.skill.dispatch(request, from_agent=True)
-        self.link.tell.assert_called_with(do='resume')
-        with self.assertRaisesRegex(ValueError, 'expired'):
-            await self.skill.dispatch(request, from_agent=True)
+    async def test_managed_arm_rejects_previous_viewers_and_simulator_controls(self):
+        self.link.process = None
+        self.arm._start_worker = AsyncMock()
+        for invalid in (None, 'model', 'wrist', 'virtual'):
+            with self.assertRaisesRegex(ValueError, 'dashboard'):
+                await self.begin(source=invalid)
+        legacy = self.request()
+        del legacy['source']
+        with self.assertRaisesRegex(ValueError, 'dashboard'):
+            await self.skill.dispatch(legacy, from_agent=True)
+        with self.assertRaisesRegex(ValueError, 'mirroring is disabled'):
+            await self.begin(action='mirror')
+        for op in ('scene', 'start', 'pack', 'execute', 'shadow'):
+            with self.assertRaisesRegex(ValueError, 'disabled'):
+                await self.skill.dispatch(dict(op=op, boot='boot'))
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            self.viewer.handle(dict(type='target', positions=HOME, sequence=1,
+                                    enabled=True, freshness_token=self.tick()))
+        self.assertIsNone(self.gate.latest())
+        for action in ('record', 'replay'):
+            reply = self.viewer.handle(dict(type='recording', request_id='a'*16, action=action,
+                                            freshness_token=self.tick()))
+            self.assertIn('disabled', reply['message'])
+        self.arm._start_worker.assert_not_awaited()
+        self.link.tell.assert_not_called()
 
     async def test_a_fast_second_gesture_can_start_after_release_but_old_packets_cannot(self):
         await self.begin()
         self.target()
-        self.viewer.handle(dict(type='target', positions=HOME, sequence=2,
-                                enabled=False, freshness_token=self.tick()))
+        self.target(enabled=False)
         await self.begin(gesture='c'*32)
         self.assertEqual(self.arm.gesture, 'c'*32)
         with self.assertRaisesRegex(ValueError, 'expired'):
             self.target(sequence=3)
-        self.assertFalse(self.gate.latest()['enabled'])
+        self.assertIsNone(self.gate.latest())
         self.arm._manual_feed()
         self.link.tell.assert_called_with(do='hold')
 
@@ -209,6 +205,18 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.begin()
         self.assertIsNone(self.gate.latest())
+
+    async def test_tagged_release_stops_the_worker_and_never_updates_the_simulator(self):
+        await self.begin()
+        self.target()
+        self.arm._manual_feed()
+        self.target(enabled=False)
+        self.assertIsNone(self.gate.manual)
+        self.assertIsNone(self.gate.latest())
+        self.arm._manual_feed()
+        self.link.tell.assert_called_with(do='hold')
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            self.target()
 
     async def test_invalid_or_replayed_packets_cannot_trigger_or_restart_motion(self):
         for i, bad in enumerate((dict(positions=HOME[:7]), dict(positions=[math.nan]*8),

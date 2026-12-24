@@ -80,6 +80,20 @@ window.CameraFeed = class {
     image.src=url;
   }
 
+  // Managed consoles only steer from these two device-provided feeds.
+  // Old simulator bookmarks and forwarded video cannot replace either one.
+  useUSB(){
+    if(this.image)this.destroy();
+    this.virtual=false;
+    this.autoScene=true;
+    this.canvas.hidden=true;
+    if(!this.scene){
+      this.frame.dataset.source='missing';
+      this.tag.textContent='USB';
+      this.sceneStatus('Waiting');
+    }
+  }
+
   // Show the same decoded frame at the controls without another stream or
   // an interactive surface. Skip the second draw while it is offscreen.
   attachPreview(canvas,status){

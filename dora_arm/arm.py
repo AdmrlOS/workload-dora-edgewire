@@ -438,6 +438,10 @@ class Arm:
         if (not isinstance(session, str) or not isinstance(gesture, str) or not GESTURE.fullmatch(gesture)
                 or type(wrist) is not bool or gesture in self.used_gestures):
             raise ValueError('Start a fresh manual gesture.')
+        source = data.get('source')
+        if self.admiral and (source not in ('head', 'wrist', 'keyboard', 'button') or wrist != (source == 'wrist')):
+            # Earlier dashboards could also send a drag from the 3D model.
+            raise ValueError('Update the dashboard and use a USB camera or a movement control.')
         self.manual_check(session, wrist)
         if self.gesture:
             # A release may have reached the gate just before the next
@@ -638,6 +642,8 @@ class Arm:
                     return await self._power(data)
             finally:
                 self.publish()
+        if action == 'mirror' and self.admiral:
+            raise ValueError('Simulator mirroring is disabled on the physical arm.')
         if action in ('mirror', 'pause', 'park'):
             try:
                 if action == 'mirror':

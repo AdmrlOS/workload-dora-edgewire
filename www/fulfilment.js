@@ -149,6 +149,7 @@
     proposal=null;report();
   }
   function update(){
+    if(window.teleop?.live)return;
     const s=current?.gem,live=simulationLive()&&!detached,blocks=blockScene,active=!!s?.active;
     const a=s?.assistant,order=s?.order,packing=active&&s.kind==='pack';
     const planning=pending==='plan'||!!a?.planning;

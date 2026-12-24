@@ -167,11 +167,15 @@ class Skill:
                 self.state.update(await asyncio.to_thread(read_stats))
                 active = self.state['busy'] or self.assistant.state.get('planning')
                 await asyncio.sleep(.25 if active else 1.)
-        tasks = [
-            asyncio.create_task(self.assistant.model.supervise()),
-            asyncio.create_task(self.voice.supervise()),
-            asyncio.create_task(self.arm.supervise()),
-        ]
+        tasks = [asyncio.create_task(self.arm.supervise())]
+        if self.arm.admiral:
+            # Qwen, Whisper and Kokoro serve the simulated packing demo.
+            # Leave the Jetson's shared RAM available for control and camera inference.
+            self.assistant.state.update(runtime='disabled')
+            self.voice.state.update(stt_runtime='disabled')
+        else:
+            tasks.append(asyncio.create_task(self.assistant.model.supervise()))
+            tasks.append(asyncio.create_task(self.voice.supervise()))
         if self.socket or sys.platform == 'linux':
             tasks.append(asyncio.create_task(sample()))
         try:
@@ -340,6 +344,8 @@ class Skill:
         if (self.gate.manual or self.arm.gesture or self.arm.power_action) and op in (
                 'scene', 'pack', 'plan', 'execute', 'resume', 'start', 'real-shadow', 'shadow'):
             raise ValueError('Release manual control before starting a task.')
+        if self.arm.admiral and op != 'real-shadow':
+            raise ValueError('Simulator tasks are disabled on the physical arm.')
         if op in ('scene', 'pack', 'plan', 'execute', 'pause', 'resume'):
             return await self.assistant.dispatch(data)
         if op == 'transcribe':

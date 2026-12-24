@@ -1,20 +1,20 @@
 # GEM arm demo with Dora and EdgeWire
 
-Use the [GEM follower](https://joeclinton.me/gem/) and [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) over EdgeWire. The measured Orin offers **Teleoperate** and **VLA & tasks** in one dashboard. The ARM64 image includes Qwen3 4B, Whisper and Kokoro. Packing also works offline.
+Use the [GEM follower](https://joeclinton.me/gem/) and [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) over EdgeWire. The staging Orin opens directly into physical control. The two USB views are interactive. The 3D view displays the measured pose and accepts no input. A separate offline simulator supports the packing and ball examples.
 
 ## Teleoperate the Orin
 
 1. Have an operator at the bench check the arm, cabling, clearance and power cutoff. Open the [staging dashboard](#open-the-staging-orin-nano-dashboard). On the configured Orin, your signed-in Admiral session gives access without a second motor password. Only one viewer can drive at a time.
-2. Check the USB scene and wrist views. Opening the app warms the connection and sends no motor commands. If the worker is idle, the model is labelled **Preview**. The first deliberate drag or held control engages at the measured position. **Measured pose** uses all seven encoder angles and the jaw opening.
-3. Drag the model or either USB picture to steer the tool in that view's plane. The controller calculates short steps from measured pose using the estimated camera mounts. Check directions in **Fine** sensitivity with an observer before a demo. There is no image-based depth or obstacle detection. Alt-drag or scroll over the model to inspect it without driving.
-4. For a single axis choose **Rotate joints** or hold a **− / +** button. W/A/S/D steer, Q/E lower or raise, F/R close or open. Release to brake and hold. **Stop & hold** or Escape interrupts physical movement. Torque stays on. Loss of focus, ownership, required feedback or a required feed ends a manual gesture. A reconnect needs a fresh gesture.
-5. Release the controls and select **VLA & tasks**. Changing tabs sends no pose to the arm. Try an order or [ACT pickup](#ball-demo-and-policy-comparison) in simulation. **Mirror tasks on arm** separately commands a move to the simulator pose and then tracks subsequent motion, including stunts. Check the entire path before confirming. Use **Stop & hold** before returning to manual control.
+2. Check the USB scene and PincOpen wrist views. Opening the app sends no motor commands. The first deliberate camera drag or held movement control engages at the measured position. The 3D view waits for all seven encoder angles and the jaw gap, then hides again whenever feedback expires.
+3. Drag either live USB view to steer the gripper in that camera's plane. Check directions in **Fine** sensitivity with an observer before a demo. The controller estimates camera mounting angles and takes short steps from the measured pose. It cannot detect obstacles or infer depth from an image.
+4. Hold **− / +** for a single joint or the gripper. W/A/S/D steer, Q/E lower or raise, F/R close or open. Release to brake and hold. **Stop & hold** or Escape interrupts physical motion with torque on. The [power controls](#stop-park-or-release-torque) let the operator park or release torque separately.
+5. With the arm holding still, open **VLA preview** to review one real USB pair and the measured pose. Confirm to run ACT or X-VLA on the Jetson. The prediction stays separate from the arm projection and cannot issue motor commands.
 
-The app retains the task tools and the deployed model files. Manual targets expire within 250 ms without new commands. They are excluded from simulator recordings and are never resumed on reload. The [motor guide](#control-the-physical-motors) covers the deployment settings and the distinct park procedure.
+Manual targets expire within 250 ms without new commands. Losing focus, ownership, a required camera or fresh feedback ends the gesture. Reloading never resumes it. The managed controller rejects simulator targets, mirroring, task execution and replay. Older clients must update before driving. Policy files stay on the persistent volume. The managed workload skips the simulator's Qwen, Whisper and Kokoro services to leave RAM for control and vision.
 
-## Run an order
+## Run an order offline
 
-On the Orin, choose **VLA & tasks** with physical mirroring off, or [run on your workstation](#run-directly-on-a-mac-or-linux-workstation). **Fulfilment** starts with two cubes each of red, blue, yellow and green. **Tray view** shows slots 1–4 from left to right.
+Run `make simulate` on [your workstation](#run-directly-on-a-mac-or-linux-workstation). **Fulfilment** starts with two cubes each of red, blue, yellow and green. **Tray view** shows slots 1–4 from left to right.
 
 1. Start with an empty tray. Type “Pack two red and one blue” and press **Enter** or click **Run**. The simulator checks the request and starts automatically. Leave the dashboard connected until the task starts.
 2. Wait for **Order verified**. The arm checks the tray and remaining stock after each transfer.
@@ -79,11 +79,11 @@ The gateway bundles the dashboard and 3D arm mesh. The language model runs on th
 
 If the gateway reports `service_not_configured` with **409**, the device could not open the requested service. The signed-in dashboard retries automatically. Check the Orin’s workload health and recent logs in Admiral for startup failures or restarts. For **404**, check the selected device and service mapping. The dashboard uses `arm-realtime` (UDP 8081), the HTTP API uses `arm` (TCP 8080) and Foxglove uses `foxglove` (TCP 8765).
 
-### Ball demo and policy comparison
+### Ball demo and policy comparison in simulation
 
-Choose **Ball demo**, then **Random ball** or **Reset ball**. **Scripted demo** works locally. On a provisioned Jetson, choose **Run ACT pickup** and keep the viewer connected through the camera upload. **Stop pickup** interrupts a run. **Fulfilment** returns to the blocks.
+On a separate simulator choose **Ball demo**, then **Random ball** or **Reset ball**. **Scripted demo** works locally. On a provisioned Jetson, choose **Run ACT pickup** and keep the viewer connected through the camera upload. **Stop pickup** interrupts a run. **Fulfilment** returns to the blocks.
 
-**Test ACT** and **Test X-VLA** preview a three-block stacking prediction without motion. The simulator renders its camera pair independently of the USB panels. For a real observation, stop motion and choose **Physical GEM → USB cameras and live encoders → Preview real pair**. Check the measured pose, gripper calibration and both crops. Confirm to send one sample for a read-only prediction on the verified Jetson. Neither checkpoint directly commands hardware from USB frames. The [policy guide](docs/gem-policies.md) covers provisioning and the ACT ball adapter.
+A simulator with two virtual cameras offers **Test ACT** and **Test X-VLA**. On the physical Orin, choose **VLA preview → Preview real pair**. Check the measured pose, gripper calibration and both crops. Confirm to send one sample for a read-only prediction on the verified Jetson. The [policy guide](docs/gem-policies.md) covers provisioning and the ACT ball adapter.
 
 ### Previous SmolVLA baseline
 
@@ -115,7 +115,7 @@ On the staging Orin, **PincOpen wrist** uses the USB DECXIN1 module and **Scene 
 
 Automatic discovery uses unique `/dev/v4l/by-id/*-video-index0` links for the C950 and DECXIN1 or OV5693. Set `GEM_SCENE_CAMERA` and `GEM_WRIST_CAMERA` independently to `auto`, `off` or a stable capture path. They must resolve to different devices. Check device mappings and the video group if no images appear. Capture expects 64-bit Linux and single-plane MJPEG.
 
-The simulator supplies both virtual cameras on a workstation or with `?scene=virtual`. The task controller uses those views for object detection and grasp verification even while both physical feeds are displayed.
+The simulator supplies both virtual cameras on a workstation. The managed console always selects the device USB feeds, including when opened from an old `?scene=virtual` bookmark.
 
 | View | Virtual image | Mount |
 | --- | --- | --- |
@@ -124,9 +124,9 @@ The simulator supplies both virtual cameras on a workstation or with `?scene=vir
 
 Use the expand button on either view for a closer look. Escape restores the layout and requests a physical stop when the console is present. For simulator-only steering drag the model or virtual wrist. The virtual bench is for observation. The host renders its own pair for packing and can continue scanning when the viewer disconnects.
 
-### Optional external streams
+### Optional external streams in the simulator
 
-Each panel can instead show an MJPEG stream. Explicit `head` and `wrist` parameters take priority for their respective panels. Forward other camera services separately with EdgeWire. With two local forwards running on ports 18082 and 18083, open the [dual-feed example](http://127.0.0.1:18088/?wrist=http://127.0.0.1:18082/stream.mjpg&head=http://127.0.0.1:18083/stream.mjpg). For the Go client, use the same query on the local dashboard URL it prints.
+Outside managed mode each panel can show an MJPEG stream. Explicit `head` and `wrist` parameters take priority for their respective panels. Forward other camera services separately with EdgeWire. With two local forwards running on ports 18082 and 18083, open the [dual-feed example](http://127.0.0.1:18088/?wrist=http://127.0.0.1:18082/stream.mjpg&head=http://127.0.0.1:18083/stream.mjpg). For the Go client, use the same query on the local dashboard URL it prints.
 
 - Use `?scene=virtual` with a wrist URL to leave the bench virtual.
 - Use loopback HTTP or same-origin paths ending in `.mjpg` or `.mjpeg`. Keep credentials out of URLs.
@@ -145,11 +145,11 @@ The seven angles in radians are shoulder pitch, shoulder roll, upper arm twist, 
 
 The camera entries in `GEOMETRY` contain estimated optical centres in metres, forward and up vectors, resolution and a nominal 102° horizontal field of view. Adjust them to match the built mounts. The bench camera is offset to keep the shoulder clear of the pickup area. The wrist offset is relative to joint 7.
 
-The measured Orin uses the [physical joint map](#mirror-the-simulator). In manual mode, a damped least-squares step converts drag displacement into joint targets from measured pose, including the current wrist rotation. The device separately enforces travel and modelled clearance. Simulator replay is blocked while the physical worker is running. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
+The measured Orin uses the [physical joint map](#physical-joint-map). In manual mode, a damped least-squares step converts drag displacement into joint targets from measured pose, including the current wrist rotation. The device separately enforces travel and modelled clearance. The managed arm rejects simulator replay at all times. Legacy six-value recordings are incompatible with the GEM pose and are skipped.
 
 ## Control the physical motors
 
-Use **Teleoperate** for the measured arm. **Park** and **Release torque** are in the Teleoperate toolbar. **Motor setup** contains advanced controls in the tasks workspace. Standalone installations retain the motor password.
+The measured arm has **Park**, **Release torque** and **Stop & hold** in the toolbar. Standalone installations retain the password and diagnostic motor controls described below.
 
 | Bus | USB adapter | Motors |
 | --- | --- | --- |
@@ -179,7 +179,7 @@ Disconnect CAN to stop reading. The reader also stops if the drive leaves idle, 
 
 ### Live arm and encoder capture
 
-**Teleoperate** displays the full measured pose. The separate four-joint encoder preview and range capture below are diagnostic tools under **Motor setup**. If CAN is idle with a zero estimate and direct counts have stopped, choose **Read J1 counts**.
+The managed console displays the full measured pose. The four-joint encoder preview and range capture below are standalone diagnostic tools. If CAN is idle with a zero estimate and direct counts have stopped, choose **Read J1 counts**.
 
 - The hanging pose is displayed as four relative zeros. The initial map comes from a single manual sweep on the staging arm. In J1–J4 order the references are 1136, 2190, 3921 and 3101 ticks. The visual model adds approximate joint angles of 180°, 180°, 90° and 0° to align the printed housings. **Set rest here** redefines the reference on all joints.
 - J1 uses 16,384 ticks per motor revolution and 8 motor turns per output turn. Positive J1 counts appeared clockwise in the recorded camera view. The STS servos use 4096 ticks per turn. Between reports the viewer chooses the shorter rotation across zero. On initial connection it chooses the turn closest to the preview range midpoint. Counts after a gap do not establish the number of whole rotations.
@@ -191,7 +191,7 @@ Disconnect CAN to stop reading. The reader also stops if the drive leaves idle, 
 
 | Teleoperate action | What happens |
 | --- | --- |
-| **Stop & hold** / Esc | Brakes manual motion, task mirroring or a park in progress. Torque stays on. The simulator has its own task stop. |
+| **Stop & hold** / Esc | Brakes manual motion or a park in progress. Torque stays on. |
 | **Park** | After confirmation the device reads the current pose, closes the jaws, folds the arm and releases torque except at the elbow. This is a moving procedure. Check the whole path, remove any load and keep the cutoff in reach. |
 | **Release torque** | After physical support and empty jaws are confirmed, the device requests torque off on all seven STS servos, including the elbow and gripper, and idle on the shoulder. It works from a stationary hold, after parking or before a first drag. It does not move to a preset pose or cut electrical power. |
 | **Return to controls** | Acknowledges the release in this session without energising a motor. A fresh drag, held movement control or separately confirmed motion is required to engage again. |
@@ -200,13 +200,9 @@ Keep the entire arm supported throughout release and afterwards. A folded elbow 
 
 The straight-down reference used during calibration is not an automatic parking target. On this bench the all-zero joint pose intersects the modelled table. Do not command that pose as a substitute for Park.
 
-### Mirror the simulator
+### Physical joint map
 
-**Mirror tasks on arm** makes the real arm copy J1–J7 and the gripper of the simulated arm, whatever moves it: a drag, a slider, an order, the demo or a stunt. It is available on the arm whose joints were measured, selected with `GEM_ARM_RECORDED=orin-hanging-v1`.
-
-1. Check that the space around the arm is clear and the power cutoff is in reach, then confirm. The arm holds its present pose, moves slowly to the simulated pose and then keeps pace with it.
-2. **Stop & hold** brakes and holds. Confirm **Mirror tasks on arm** to rejoin the simulator. The arm also stops and holds if the dashboard that started it closes or loses control. It waits, and then rejoins by itself, while the scene camera or the simulator feed is missing.
-3. Select **Stop & hold** and return to **Teleoperate** before parking. **Park** lifts the arm, folds the elbow so that the arm balances in front of the post without touching anything and only then releases torque. The elbow keeps its torque, because it would unfold without it: hold the arm before you cut the servo supply. The jaws close first and let go of anything they hold when the torque goes off.
+The measured arm uses `GEM_ARM_RECORDED=orin-hanging-v1`. This profile supplies the kinematics and travel checks for physical manual control and Park. Simulator mirroring is disabled. The historical tracking measurements below describe the source of the speed and clearance limits.
 
 | Joint | Motor | Zero | Simulated range used |
 |---|---|---|---|
@@ -219,7 +215,7 @@ The straight-down reference used during calibration is not an automatic parking 
 | J7 wrist roll | STS ID 6 | 2048 ticks | −60° to 60° |
 | PincOpen gripper | STS ID 7 | 4080 ticks, closed | 0 to 60 mm |
 
-The zeros hold only with the position offsets saved in the servos (`OFFSET`). The mirror refuses to start if one has changed. J6 binds near −58°. Near −70°, J7 pinched its own cable against the hand bracket.
+The zeros hold only with the position offsets saved in the servos (`OFFSET`). The controller refuses to start if one has changed. J6 binds near −58°. Near −70°, J7 pinched its own cable against the hand bracket.
 
 The gripper motor turns a crank, so its angle is not proportional to the opening: the first 5 mm take 14° of the motor and the last 5 mm take 8°. `to_jaws` computes it from the dimensions in the PincOpen CAD files. Photographs from the gripper camera agree with it within 2.5 mm. The jaws move with 70% of their torque. When they stop short of their goal they are holding something, and squeeze it with 30%. That never ends the session. A full opening takes about a second, so the simulated jaws slow to 60 mm/s while mirroring. They have not yet gripped a block.
 

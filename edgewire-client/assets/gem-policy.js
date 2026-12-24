@@ -4,25 +4,13 @@
   const run=$('gem-run'), notice=$('gem-notice'), results=$('gem-results');
   const name={act:'ACT',xvla:'X-VLA'}, revision={act:'286b039',xvla:'6129cf5'};
   let pending=false, stopping=false, previousBoot=null;
-  const cameras=['head','wrist'], offscreen={};
+  const cameras=['head','wrist'];
   const manual=()=>window.teleop?.live===true;
   const existing=key=>key==='head'?benchView:pov;
   function canSample(){
-    const tasks=window.teleop?.available&&window.teleop.live===false;
     // Only the built-in USB feeds have a scene canvas. A forwarded MJPEG
     // URL still opts out of simulated inference on that camera.
-    return !manual()&&modelReady&&cameras.every(key=>feeds[key].virtual?
-      existing(key)?.groups:tasks&&armModel&&feeds[key].scene);
-  }
-  function simulatedView(key){
-    // A hidden wrist renderer may already exist beneath the USB feed.
-    if(existing(key)?.groups)return existing(key);
-    if(!offscreen[key]){
-      const renderer=new ArmView(document.createElement('canvas'),key==='head'?{head:true}:{pov:true});
-      renderer.installModel(armModel);
-      offscreen[key]=renderer;
-    }
-    return offscreen[key];
+    return !manual()&&modelReady&&cameras.every(key=>feeds[key].virtual&&existing(key)?.groups);
   }
   const verified=()=>routeFrame?.mode==='webtransport-edgewire' && routeFrame.authenticated &&
     routeFrame.forward_running && performance.now()-routeAt<1500 && datagramConfig?.auth_mode==='local';
@@ -31,6 +19,9 @@
     notice.textContent=message;
   }
   async function post(data,url='/api/gem'){
+    if(manual()&&data.op!=='real-shadow'&&!(data.op==='arm'&&
+        ['probe','manual','park','release_all','resume_control','pause'].includes(data.action)))
+      throw Error('This console only controls the physical arm.');
     const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(data),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(65000)});
     if(!response.headers.get('Content-Type')?.includes('application/json'))throw Error('Start the updated dashboard with make run.');
@@ -43,7 +34,7 @@
     if(!simulationLive()||!canSample())throw Error('Two live virtual cameras are required.');
     const f=latestFeedback,pair={tick:f.tick,positions:f.positions.slice()};
     for(const key of cameras){
-      const renderer=simulatedView(key);
+      const renderer=existing(key);
       // Render both exposures from one tick, with the same horizontal FOV
       // as the live dashboard. Restore each display canvas before painting.
       const g=current.arm.geometry;
@@ -72,7 +63,7 @@
     report('');
     try{
       // Fail before the survey move if a GPU context cannot be created.
-      for(const key of cameras)if(simulatedView(key).gl.isContextLost())throw Error('Virtual camera unavailable.');
+      for(const key of cameras)if(existing(key).gl.isContextLost())throw Error('Virtual camera unavailable.');
       const ready=await post({op:'start',boot:startBoot,session});
       const until=performance.now()+4000;
       while(canSample()&&latestFeedback?.tick<ready.tick && performance.now()<until)await nextFrame();
@@ -94,7 +85,7 @@
   $('gem-link').onclick=()=>{$('gh-setup').open=true;};
   async function shadow(model,realPair){
     if(!realPair&&manual())return;
-    if(pending||current?.gem?.active||!simulationLive())throw Error('Wait for a live idle simulator.');
+    if(pending||current?.gem?.active||!simulationLive())throw Error('Wait for a live, idle controller.');
     if(realPair&&!verified())throw Error('A verified local Admiral session is required for real camera samples.');
     pending=true;
     const source=realPair?'Physical cameras':'Virtual cameras';
@@ -144,7 +135,7 @@
     run.textContent=active?(stopping?'Stopping…':'Stop pickup'):pending?'Working…':'Run ACT pickup →';
     for(const model of Object.keys(name))$('gem-'+model).disabled=!(idle&&s.models.includes(model));
     $('gem-stage').textContent=!live?'Waiting for live simulation':!available?'GPU worker unavailable':
-      manual()?'Switch to VLA & tasks for ACT pickup':!canSample()?'Virtual cameras required':!active&&s.trials?'Last run · '+s.stage:s.stage;
+      manual()?'USB camera preview':!canSample()?'Virtual cameras required':!active&&s.trials?'Last run · '+s.stage:s.stage;
     $('gem-hud').textContent=blockScene?(s?.kind==='pack'?s.stage.toUpperCase():'GEM · FULFILMENT'):active?'ACT / '+s.stage.toUpperCase():(s?.metrics?'SIM · '+name[s.metrics.model]+' / '+s.metrics.ms+' MS · '+s.successes+' OF '+s.trials+' PLACED':'DEVICE-SIDE SIMULATION');
     $('gem-score').textContent=s?.available?s.successes+' / '+s.trials:'—';
     $('gem-ms').textContent=m?m.ms+' ms':'—';

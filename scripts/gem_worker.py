@@ -12,11 +12,18 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
+from dora_arm.runtime_stats import available_memory_mib
+
 ROOT = Path('/data/dora-arm')
 ADAPTER = HERE.parent / 'models/gem-act/ball.npz'
 LIMIT = 1024 * 1024
-# X-VLA holds 1.7 GB. Kept loaded, it pushed the voice model out to swap.
+# Allow for ~1.7 GB of weights plus inference scratch and control on shared RAM.
+XVLA_MIN_MIB = 2304
 IDLE_UNLOAD = 60  # seconds
+
+
+class InsufficientMemory(MemoryError):
+    pass
 
 
 def decode(value):
@@ -48,6 +55,12 @@ class Worker:
                 self.weights, self.bias, self.survey = head['weights'], head['bias'], head['survey']
             self.policy = load_act(self.root / 'gem-act', self.device)
         elif name == 'xvla':
+            # Only cold loads allocate the weights. Measure after evicting ACT.
+            if self.device == 'cuda':
+                free = available_memory_mib()
+                if free is not None and free < XVLA_MIN_MIB:
+                    raise InsufficientMemory(
+                        f'X-VLA needs {XVLA_MIN_MIB} MiB free. Only {free} MiB available. Try ACT.')
             from gem_xvla import GemXVLA
             self.policy = GemXVLA(self.root / 'gem-xvla', self.device)
         else:
@@ -57,16 +70,16 @@ class Worker:
     def unload(self):
         self.name = self.policy = None
         gc.collect()
-        if self.device == 'cuda':
+        if self.device == 'cuda' and 'torch' in sys.modules:
             import torch
             torch.cuda.empty_cache()
 
     def predict(self, data):
         before = time.perf_counter()
+        head, wrist = decode(data['head']), decode(data['wrist'])
         self.load(data['model'])
         import torch
         import numpy as np
-        head, wrist = decode(data['head']), decode(data['wrist'])
         pose = data['positions']
         ball = data['mode'] == 'ball'
         if ball and (self.name != 'act' or not np.allclose(pose, self.survey, atol=.0032)):
@@ -101,6 +114,23 @@ class Worker:
         return result
 
 
+def reply(worker, line):
+    try:
+        if len(line) > LIMIT:
+            raise ValueError('Oversized image pair')
+        return json.dumps(worker.predict(json.loads(line)), allow_nan=False)
+    except InsufficientMemory as exc:
+        return json.dumps(dict(error=str(exc)))
+    except Exception as exc:
+        print('GEM inference failed:', type(exc).__name__, flush=True)
+    # Drop the traceback's references to partially loaded tensors before GC.
+    try:
+        worker.unload()
+    except Exception as exc:
+        print('GEM cleanup failed:', type(exc).__name__, flush=True)
+    return json.dumps(dict(error='Inference failed. Check the model files, GPU and camera pair.'))
+
+
 def serve(address, worker):
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(address)
@@ -115,14 +145,8 @@ def serve(address, worker):
             with conn:
                 conn.settimeout(15)
                 try:
-                    line = conn.makefile('rb').readline(LIMIT+1)
-                    if len(line) > LIMIT:
-                        raise ValueError('Oversized image pair')
-                    answer = json.dumps(worker.predict(json.loads(line)), allow_nan=False)
-                except Exception as exc:
-                    print('GEM inference failed:', type(exc).__name__, str(exc)[:180], flush=True)
-                    answer = json.dumps(dict(error='Inference failed. Check the model files, GPU and camera pair.'))
-                try:
+                    with conn.makefile('rb') as stream:
+                        answer = reply(worker, stream.readline(LIMIT+1))
                     conn.sendall(answer.encode()+b'\n')
                 except OSError:
                     pass

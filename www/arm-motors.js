@@ -309,8 +309,8 @@
   function render(force=false){
     const arm=current?.gem?.arm,live=simulationLive();
     const viewer=accessFor(arm);
-    panel.hidden=!arm;
-    if(!arm){cancel();panel.dataset.drive='';return;}
+    panel.hidden=!arm||!!window.teleop?.live;
+    if(panel.hidden){cancel();panel.dataset.drive='';return;}
     if(!live)cancel();
     const open=!!viewer?.open,managed=arm.admiral===true&&!arm.demo;
     text($('motors-mode'),arm.demo?'Simulated motors':live?'Hardware':'Hardware · check feedback');
@@ -331,7 +331,7 @@
       const start=$('mirror-start'),copy=copying(arm),block=copy?'':mirrorBlock(arm);
       text(start,copy?'Stop':mirror.running?'Resume':'Mirror the simulator');
       start.disabled=!copy&&(!live||!!sending||!!mirror.release_locked||!!mirror.power_action||!!block||phase==='parking'||phase==='manual'||!!mirror.gesture);
-      $('mirror-park').hidden=!mirror.running||phase==='parking'||!!mirror.power_controls&&window.teleop?.available;
+      $('mirror-park').hidden=!mirror.running||phase==='parking'||!!mirror.power_controls&&window.teleop?.live;
       $('mirror-park').disabled=!live||!!sending||phase==='manual'||!!mirror.gesture||
         !!mirror.power_controls&&(!camera||!owned||phase!=='holding'||!!current.gem.active||!!mirror.power_action);
       text($('mirror-status'),mirror.note||mirror.state?.note||(phase?phases[phase]+(mirror.state.blocked?' · keeping clear of the post':''):

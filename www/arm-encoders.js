@@ -255,9 +255,9 @@
   }
   function update(){
     const arm=current?.gem?.arm;
-    $('encoder-link').hidden=arm?.demo!==false;
+    $('encoder-link').hidden=arm?.demo!==false||!!window.teleop?.live;
     // The one-button view shows the arm only while there is a pose to show.
-    panel.hidden=arm?.demo!==false||$('motors').dataset.drive!==''&&!mirrored();
+    panel.hidden=$('encoder-link').hidden||$('motors').dataset.drive!==''&&!mirrored();
     if(panel.hidden){if(Number.isFinite(received))gap();return;}
     const scope='dora.encoders.v1.'+(datagramConfig?.device_id||'local')+'.'+boot;
     if(key!==scope){

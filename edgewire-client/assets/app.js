@@ -40,7 +40,6 @@ for(const [id,canvasId] of [['wrist','gripper-view'],['head','head-view']]){
 }
 try{
   view=new ArmView($('arm'));
-  if(feeds.wrist.virtual)pov=new ArmView($('gripper-view'),{pov:true});
 }catch(error){$('scene-overlay').textContent=error.message;}
 let modelReady=!ArmView.loadModel,modelError=false;
 if(view&&!modelReady){
@@ -56,6 +55,12 @@ function selectBench(state){
   if(state.runtime==='dora'&&state.gem?.wrist_camera===true&&wrist.autoScene){
     wrist.showScene();
   }else if(wrist.scene)wrist.pauseScene();
+  if(wrist.virtual&&view&&!pov){
+    try{
+      pov=new ArmView($('gripper-view'),{pov:true});
+      if(armModel)pov.installModel(armModel);
+    }catch(error){$('wrist-status').textContent=error.message;}
+  }
   if(state.runtime==='dora'&&state.gem?.scene_camera===true&&head.autoScene){
     if(!head.scene){
       benchView=null;
@@ -91,7 +96,11 @@ function steeringPitch(){
 }
 
 function message(text){$('command-message').textContent=text;}
-function send(data){if(socket?.readyState===1){socket.send(JSON.stringify(data));return true;}return false;}
+function send(data){
+  if(window.teleop?.live&&(data.type==='recording'||data.type==='target'&&!data.manual))return false;
+  if(socket?.readyState!==1)return false;
+  socket.send(JSON.stringify(data));return true;
+}
 const recordingControls=new RecordingControls($,send,leaveLiveMotion);
 function recordingIsReplaying(){return recordingControls.replaying;}
 function leaveLiveMotion(){
@@ -107,7 +116,7 @@ function freshSimulationFeedback(now=performance.now()){
   return current?.runtime==='dora'&&current.arm.simulated===true&&current.healthy&&lastAt>0&&now-lastAt<feedbackTimeout&&!document.hidden;
 }
 function targetCommand(flags={}){
-  if(!owned||!simulationLive()||!token||window.teleop?.engaged)return;
+  if(window.teleop?.live||!owned||!simulationLive()||!token)return;
   if(socket.bufferedAmount>4096){held=false;socket.close();return;}
   const now=performance.now();
   if(held&&!Object.keys(flags).length&&now-lastSentAt<19)return;
@@ -186,7 +195,7 @@ function health(){
   $('feedback-hz').textContent=live?format(current.topics['joint_states'].hz,1):'—';
   cameraHealth();
   const virtualCount=Number(feeds.wrist.virtual)+Number(feeds.head.virtual);
-  $('render-state').textContent=feeds.head.scene&&feeds.wrist.scene?'Dual USB':
+  $('render-state').textContent=feeds.head.scene&&feeds.wrist.scene?'Dual USB':window.teleop?.live?'Waiting for USB':
     feeds.head.scene&&feeds.wrist.virtual?
     (recordingIsReplaying()?'Wrist replay · Scene independent':'Scene + virtual wrist'):
     !virtualCount?'External video':recordingIsReplaying()?'Virtual views · Replay':live?'Dora feedback':'Awaiting feedback';
@@ -196,7 +205,7 @@ function health(){
   const interruptions=feedbackArrivals.filter(sample=>sample.gap>60),peak=Math.max(0,...interruptions.map(sample=>sample.gap));
   $('delivery-health').hidden=interruptions.length<3;
   $('delivery-health').textContent='Feedback interruptions · '+interruptions.length+' gaps over 60 ms in 10 s · max '+format(peak,0)+' ms. Check local Wi-Fi; AirDrop/Handoff activity can interrupt delivery on a Mac.';
-  const ready=simulationLive()&&!current?.gem?.active&&owned&&!latestFeedback?.stop_latched;
+  const ready=!window.teleop?.live&&simulationLive()&&!current?.gem?.active&&owned&&!latestFeedback?.stop_latched;
   const manual=ready&&!demo,physics=!!current?.arm?.capabilities?.physics;
   for(const id of ['move','home','reach'])$(id).disabled=!manual;
   jointInputs.forEach(input=>input.disabled=!manual);
@@ -265,12 +274,12 @@ function receiveFeedback(feedback,now){
     $('device-time').textContent=p?format(p.device_processing_ms,1)+' ms on device · '+format(Math.max(0,ms-p.device_processing_ms),1)+' ms rest of path':'Waiting for device timing';
     $('pipeline').textContent=p?'Device bridge → controller '+format(p.bridge_to_controller_ms,2)+' ms · controller → first driver step '+format(p.controller_to_driver_ms,2)+' ms':'Waiting for an applied command';
   }
-  if(!renderPending){
+  if(!renderPending&&!window.teleop?.live){
     renderPending=true;
     requestAnimationFrame(()=>{
-      renderPending=false;const f=latestFeedback;if(!f||!configured)return;
+      renderPending=false;const f=latestFeedback;if(!f||!configured||window.teleop?.live)return;
       // All virtual views use the same measured pose, including during replay.
-      if(!window.teleop?.live)view?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
+      view?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
       for(const [id,renderer] of [['wrist',pov],['head',benchView]])
         if(feeds[id].virtual)renderer?.setState(f.positions,current.arm.geometry,blockScene?null:f.ball,visualScene());
       cameraHealth();
@@ -353,9 +362,12 @@ function receive(event){
       current.healthy=previous.healthy;
       current.recording=previous.recording;
     }
-    selectBench(state);
-    if(!configured)configure(state);
     window.teleop?.observe(state);
+    selectBench(state);
+    if(!configured){
+      if(window.teleop?.live)configured=true;
+      else configure(state);
+    }
     receiveFeedback(state.observations['arm/feedback'],now);
     $('boot').textContent='Boot '+state.boot_id.slice(0,8);
     $('revision').textContent='Image '+state.image_revision;
@@ -387,12 +399,12 @@ function setOwnership(next){
   claimInFlight=false;
   if(canvasDrag)return;
   cartTarget=null;
-  if(configured&&lastPositions.length===current.arm.joints.length){targets=lastPositions.slice();updateTargets();}
+  if(!window.teleop?.live&&configured&&lastPositions.length===current.arm.joints.length){targets=lastPositions.slice();updateTargets();}
 }
-function keepSimulationReady(){
+function maintainControlLease(){
   const now=performance.now();
   if(window.teleop?.engaged||canvasDrag||current?.gem?.active||!simulationLive(now)||!token||!session||now-lastClaimAt<500)return;
-  if(!owned&&!operatorBusy){
+  if((!owned&&!operatorBusy)||(owned&&window.teleop?.live)){
     claimInFlight=send({type:'claim'});
     if(claimInFlight)lastClaimAt=now;
   }else if(owned&&latestFeedback?.stop_latched){
@@ -680,7 +692,7 @@ for(const [id,gap] of [['grip-open',.06],['grip-close',.035]]){
 for(const controller of [view,pov].filter(Boolean)){
   controller.onSelect=part=>{$('selection-label').textContent=part.label;};
   controller.onEdit=edit=>{
-    if(window.teleop?.live)return controller===view&&window.teleop.model(edit);
+    if(window.teleop?.live)return false;
     if(edit.phase==='end'){
       if(!canvasDrag||edit.cancelled||!canvasDrag.moved){stopGesture();return;}
       // Give a quick drop the same final pose as a drag held until the arm arrives.
@@ -781,6 +793,7 @@ window.addEventListener('online',()=>{
   else connectDatagrams('');
 });
 setInterval(()=>{
+  if(window.teleop?.live)return;
   const now=performance.now();
   if(canvasDrag){
     if(!owned){
@@ -798,7 +811,7 @@ setInterval(()=>{
   }else if(demo)runDemoStep(now);
   else if(owned&&(held||now-lastSentAt>150))targetCommand();
 },20);
-setInterval(keepSimulationReady,100);
+setInterval(maintainControlLease,100);
 setInterval(health,100);setInterval(chart,250);
 setInterval(()=>{
   const now=performance.now();

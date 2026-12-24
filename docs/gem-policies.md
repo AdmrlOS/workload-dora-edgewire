@@ -4,7 +4,9 @@ For offline packing, [set up Python](../README.md#run-directly-on-a-mac-or-linux
 
 The gateway uses the Admiral CLI login or prompts for sign-in. Live control uses a scoped `arm-realtime` grant. For each policy request the gateway obtains a separate reliable `arm` grant, verifies device identity and revokes the grant afterwards. A single UDP token does not confer camera upload access.
 
-On the measured Orin arm, choose **Teleoperate** for manual control or **VLA & tasks** to run the examples below. Keep the USB camera views open. The simulator renders its own camera pair for ACT pickup and checkpoint comparisons. **Mirror tasks on arm** separately enables physical tracking of simulator motion. The task still operates on simulated objects. Only [the real-camera preview](#physical-gem-setup) sends a pair of physical images to a checkpoint.
+The measured Orin opens in physical control. Choose **VLA preview** for a [single real-camera prediction](#physical-gem-setup) after a manual gesture has ended and the arm is holding. The preview cannot drive the motors. The packing, ball and virtual comparison examples below require a separate simulator.
+
+The managed workload keeps the planner and voice processes off. Switching checkpoints evicts the previous policy. A cold X-VLA load on CUDA checks for an estimated 2,304 MiB of available memory, including the workload limit. A low-memory result leaves ACT available for a separate request.
 
 ## Pack an order offline
 
@@ -21,7 +23,7 @@ The controller checks the requested slot and grip with simulator feedback, then 
 
 1. Select **Ball demo** on a Jetson with ACT provisioned. Click **Random ball** or **Reset ball**. The driver confirms the new position. For a CPU-only preview, use **Scripted demo**.
 2. Click **Run ACT pickup**. Wait for the survey pose and paired image transfer. Keep the dashboard connected until the stage changes to locating the ball.
-3. Observe **Grasp**, **Lift**, **Release** and **Placed**. The simulator can finish after the viewer disconnects. Physical tracking requires a connected operator. **Stop pickup** interrupts the task over the realtime channel. Select **Fulfilment** to return to the packing scene.
+3. Observe **Grasp**, **Lift**, **Release** and **Placed**. The simulator can finish after the viewer disconnects. **Stop pickup** interrupts the task over the realtime channel. Select **Fulfilment** to return to the packing scene.
 
 The camera renderers use the same joint measurement, optics and printed assembly as the dashboard. They render an additional 640 × 480 exposure for inference. Only JPEGs and the observed pose enter the isolated GPU process. A ridge readout on both spatial feature maps of [GEM ACT](https://huggingface.co/jclinton1/act-gem-stack-blocks-three-200k-val) estimates XY. The known ball radius and fixed blue pad geometry complete the plan. The GPU worker never receives the simulated ball position. The task manager uses measured ball state to detect scene changes and score the outcome.
 
@@ -41,11 +43,11 @@ Both use [three-block demonstrations](https://huggingface.co/datasets/jclinton1/
 ## Physical GEM setup
 
 1. In the signed-in EdgeWire gateway, open **Test ACT or X-VLA with real cameras**. Choose ACT or X-VLA and keep the arm still.
-2. With **USB cameras and live encoders** selected, click **Preview real pair**. The browser checks two successive physical reports and fills in the seven measured joint angles. The PincOpen linkage converts the gripper encoder to pad separation. The preview maps 0–60 mm to 0–100%. Each live view is centre-cropped to 4:3 and resized to 640 × 480. The browser cannot verify hardware exposure times.
+2. Click **Preview real pair**. The browser checks two successive physical reports and fills in the seven measured joint angles. The PincOpen linkage converts the gripper encoder to pad separation. The preview maps 0–60 mm to 0–100%. Each live view is centre-cropped to 4:3 and resized to 640 × 480. The browser cannot verify hardware exposure times.
 3. Check both images, the pose, joint signs, offsets and gripper endpoints. The simulator elbow at home has a different sign from the ACT training observations. See [follower calibration](gem-inference.md).
 4. Confirm this observation and choose **Predict once on Jetson**. The verified Jetson returns a prediction without sending motor commands. Reconnecting requires a fresh USB preview. Profile exports exclude the images and measured readings.
 
-If live encoders are unavailable, choose **USB cameras and typed pose** and paste eight measured values or a named LeRobot observation. **Forwarded MJPEG URLs and typed pose** supports separate 640 × 480, 30 fps forwards. Cross-origin forwards require anonymous CORS for the dashboard origin. Choose **Restore virtual** to return from forwarded feeds to the simulator.
+On a standalone simulator only, you can choose **USB cameras and typed pose** and paste eight measured values or a named LeRobot observation. **Forwarded MJPEG URLs and typed pose** supports separate 640 × 480, 30 fps forwards. Cross-origin forwards require anonymous CORS for the dashboard origin. Choose **Restore virtual** to return from forwarded feeds to the simulator.
 
 ## Optional cloud planning
 

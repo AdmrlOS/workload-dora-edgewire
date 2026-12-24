@@ -1,6 +1,6 @@
 'use strict';
 // The live view always uses encoders. A press authorises one short-lived
-// gesture, never a move to a pose left in the other workspace.
+// gesture. The projection is never a source of motor targets.
 (() => {
   const rad=Math.PI/180, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const sub=(a,b)=>a.map((x,i)=>x-b[i]);
@@ -11,8 +11,8 @@
     const x=unit(cross(forward,up));
     return {x,y:unit(cross(x,forward))};
   };
-  function cameraPlane(source,q,geometry,orbit){
-    if(source==='model')return orbit;
+  function cameraPlane(source,q,geometry){
+    if(source!=='head'&&source!=='wrist')throw Error('A physical camera is required');
     const mount=geometry.cameras[source];
     if(source==='head')return basis(mount.forward,mount.up);
     const frame=ArmView.gemPose(q,geometry).frames[6];
@@ -48,7 +48,7 @@
   const query=new URLSearchParams(location.search);
   const demoView=query.get('teleop')==='demo';
   const copyActive=()=>['joining','mirroring'].includes(mirror()?.state?.phase);
-  let available=false,live=false,gesture=null,scope=null,warming=false,probeAt=-Infinity,probeSession=null;
+  let live=false,gesture=null,scope=null,warming=false,probeAt=-Infinity,probeSession=null;
   let stamp=-1,received=-Infinity,sample=-1,sampledAt=-Infinity,pose=null,problem='',lastStop=-Infinity;
   const validPose=()=>pose&&time()-sampledAt<400?pose:null;
   const speed=()=>$('jog-speed').value==='0.5' ? .5 : 1;
@@ -115,7 +115,7 @@
   }
   function blocked(source){
     const a=arm();
-    if(!available||!live||!a?.mirror?.manual||!simulationLive()||!token||!session||
+    if(!live||!a?.mirror?.manual||!simulationLive()||!token||!session||
         !window.motorAccess(a)?.open||time()-received>450)return 'Waiting for live feedback';
     if(powerAction())return 'Waiting for the device';
     if(a.mirror.release_locked)return 'Select Return to controls before moving';
@@ -151,11 +151,10 @@
       if(g.starting||!owned||!simulationLive()||!token||reason){
         send({type:'gem_stop',run_id:'arm'});
       }else{
-        send({type:'target',sequence:++seq,enabled:false,positions:g.q,freshness_token:token});
+        send({type:'target',sequence:++seq,manual:g.id,enabled:false,positions:g.q,freshness_token:token});
       }
     }
     if(g.element?.hasPointerCapture?.(g.pointer))g.element.releasePointerCapture(g.pointer);
-    if(g.source==='model')view?.cancelInteraction?.();
     g.element?.classList.remove('pressed');
     render();
   }
@@ -177,7 +176,7 @@
     if(why||g.viewer!==window.motorAccess(arm())||warming){end(why||'Connecting · drag again');return;}
     g.requested=g.starting=true;
     try{
-      const result=await request(g.viewer,'manual',{gesture:g.id,wrist:g.source==='wrist'});
+      const result=await request(g.viewer,'manual',{gesture:g.id,source:g.source,wrist:g.source==='wrist'});
       if(gesture!==g)return;
       const q=measured(result.state);
       if(!q||g.viewer!==window.motorAccess(arm())||!Number.isSafeInteger(result.state.sampled_ms))
@@ -188,7 +187,7 @@
       g.q=q;
       g.started=time();g.starting=false;
       g.tip=ArmView.gemPose(q,current.arm.geometry).points[7];
-      if(!g.action&&g.joint==null)g.plane=cameraPlane(g.source,q,current.arm.geometry,view?.camera);
+      if(!g.action&&g.joint==null)g.plane=cameraPlane(g.source,q,current.arm.geometry);
       probeAt=time();
       tick();
     }catch(error){
@@ -200,9 +199,7 @@
     let next=g.q.slice();
     if(g.joint!=null){
       const i=g.joint;
-      const desired=g.action?q[i]+g.sign*(i===7?.005:2*rad)*s:
-        g.q[i]+(i===0?g.dx:g.dy)*.004*s;
-      next[i]=q[i]+clamp(desired-q[i],-4*rad,4*rad);
+      next[i]=q[i]+g.sign*(i===7?.005:2*rad)*s;
     }else if(g.action==='close'||g.action==='open'){
       next[7]=q[7]+(g.action==='open'?1:-1)*.005*s;
     }else{
@@ -256,12 +253,6 @@
     g.dx=dx;g.dy=dy;
     if(Math.hypot(dx,dy)>=5)start(g);
   }
-  function model(edit){
-    if(edit.phase==='start')return begin('model',{joint:edit.kind==='joint'?edit.index:null});
-    if(gesture?.source!=='model')return;
-    if(edit.phase==='end')end();
-    else move(edit.dx,edit.dy);
-  }
   function bind(element,source,options={}){
     element.addEventListener('pointerdown',e=>{
       if(!live||e.button!==0||e.isPrimary===false||e.altKey)return;
@@ -304,10 +295,10 @@
     $('jog-axes').append(group);
   }
   window.addEventListener('keydown',e=>{
-    if(!available||e.repeat||document.querySelector('dialog[open]'))return;
+    if(!live||e.repeat||document.querySelector('dialog[open]'))return;
     if(e.key==='Escape'){stop();return;}
     const action=keymap[e.code];
-    if(!live||!action||e.altKey||e.ctrlKey||e.metaKey||e.target?.isContentEditable||
+    if(!action||e.altKey||e.ctrlKey||e.metaKey||e.target?.isContentEditable||
         /^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName))return;
     e.preventDefault();
     if(begin('keyboard',{action,key:e.code}))start(gesture);
@@ -328,48 +319,44 @@
       problem='';send({type:'claim',take_idle:true});
     }
   };
-  $('motor-options').onclick=()=>{
-    const open=document.body.classList.toggle('motor-options-open');
-    $('motor-options').setAttribute('aria-expanded',String(open));
+  $('manual-policies').onclick=()=>{
+    const section=$('gh-setup');
+    section.open=true;
+    section.scrollIntoView({block:'start'});
   };
-  $('mode-tasks').onclick=()=>mode(false);
-  $('mode-manual').onclick=()=>{if(!copyActive())mode(true);};
-  $('task-mirror').onclick=()=>$('mirror-start').click();
-  function mode(on){
-    powerGeneration++;window.invalidateMotorStart();
-    end();stopGesture();
-    live=on;problem='';
-    document.body.classList.toggle('manual',live);
-    for(const [name,active] of [['manual',on],['tasks',!on]])
-      $('mode-'+name).setAttribute('aria-pressed',String(active));
-    if(view){
-      view.manual=on;
-      view.target=null;view.lastScene=null;view.gem=null;
-      view.selected=null;
-    }
-    driveMode(true);
-    $('drive-mode').textContent=on?'Move tool':'Drive tool';
-    $('orbit-mode').textContent=on?'Rotate joints':'Orbit / select joints';
-    render();
-  }
+  // Choose the console from device identity, never a camera URL or the
+  // state of a simulator task. USB and motor availability may come later.
   function observe(state){
     const a=state.gem?.arm;
-    const capable=!!a?.mirror?.manual&&!!(a.demo?demoView:a.admiral)&&feeds.head.autoScene&&feeds.wrist.autoScene;
-    if(available!==capable||scope!==boot){
+    const on=a?.admiral===true||!!(a?.demo&&demoView);
+    if(scope!==boot||live!==on){
       scope=boot;stamp=sample=-1;pose=null;problem='';probeAt=received=sampledAt=-Infinity;
-      const was=available;
-      available=capable;
-      $('console-bar').hidden=$('motor-options').hidden=!capable;
-      document.body.classList.toggle('has-console',capable);
-      if(capable||was)mode(capable&&!state.gem.active&&!copyActive());
+      powerGeneration++;window.invalidateMotorStart();
+      stopGesture();
+      live=on;
+      $('console-bar').hidden=!live;
+      document.body.classList.toggle('manual',live);
+      document.body.classList.remove('connecting','packing');
+      const canvas=$('arm');
+      if(live){
+        canvas.removeAttribute('tabindex');
+        canvas.setAttribute('aria-label','Measured arm pose, read only');
+      }else{
+        canvas.tabIndex=0;
+        canvas.setAttribute('aria-label','Simulated arm. Select a joint or tool and drag to command it.');
+      }
+      canvas.style.visibility=live?'hidden':'';
+      if(view){
+        view.manual=live;
+        view.target=view.lastScene=view.gem=view.selected=view.q=null;
+      }
+      for(const feed of Object.values(feeds)){
+        if(live)feed.useUSB();
+      }
+      window.useLiveObservation?.(live);
     }
-    if(!available)return;
-    for(const [role,feed] of Object.entries(feeds)){
-      if(!feed.virtual)continue;
-      const missing=live&&!feed.scene;
-      feed.frame.dataset.source=missing?'missing':'virtual';
-      feed.tag.textContent=missing?'USB':'Virtual';
-    }
+    if(!live)return;
+    if(!a.mirror){pose=null;render();return;}
     if(a.feedback_ms>stamp){
       if(time()-received>450)end('Feedback interrupted');
       stamp=a.feedback_ms;received=time();
@@ -380,24 +367,21 @@
         sample=m.sampled_ms;sampledAt=time();pose=measured(m);
       }
     }
-    if((state.gem.active||copyActive())&&live)mode(false);
     if(gesture&&blocked(gesture.source))end(blocked(gesture.source));
     render();
   }
   function render(){
-    if(!available)return;
-    $('manual-claim').hidden=!live||!operatorBusy||owned||!!current?.gem?.active||!simulationLive();
-    const a=arm(),m=mirror(),s=m?.state,q=validPose(),busy=!!current?.gem?.active;
-    const copying=copyActive(),why=live?blocked(gesture?.source):'';
+    if(!live)return;
+    $('manual-claim').hidden=!operatorBusy||owned||!!current?.gem?.active||!simulationLive();
+    const a=arm(),m=mirror(),s=m?.state;
+    const why=blocked(gesture?.source);
     const power=powerAction(),locked=!!m?.release_locked,off=locked&&released(m.release_all);
     const alarm=locked&&!off&&power!=='release_all';
     const stale=!simulationLive()||time()-received>450;
-    if(live){
-      $('manual-readme').hidden=locked||parking()||power==='release_all';
-      $('jog').inert=locked||!!power||parking();
-      $('arm').setAttribute('aria-disabled',String(locked||!!power||parking()));
-    }
-    $('manual-power').hidden=!live||!m?.power_controls;
+    const q=stale?null:validPose();
+    $('manual-readme').hidden=locked||parking()||power==='release_all';
+    $('jog').inert=locked||!!power||parking()||stale||!m?.manual;
+    $('manual-power').hidden=!m?.power_controls;
     $('manual-resume').hidden=!locked;
     $('manual-park').hidden=locked;
     $('manual-release').hidden=off;
@@ -407,10 +391,7 @@
       $(id).title=reason||(action==='park'?'Fold the arm and leave the elbow powered':
         action==='release_all'?'Remove torque after supporting the arm':'Next drag engages motors. This button sends no motor command.');
     }
-    $('mode-manual').disabled=busy||copying||!!demo||!!power||parking();
-    $('mode-tasks').disabled=!!gesture||!!power||parking();
-    $('task-mirror').hidden=live||copying;
-    $('task-mirror').disabled=$('mirror-start').disabled||busy||!!m?.gesture;
+    $('manual-policies').disabled=!!gesture||!!power||parking();
     const state=stale?'Feedback lost':power==='release_all'?'Releasing torque':parking()?'Parking':
       alarm?'Check torque':off?'Torque off':m?.parked?'Parked':'';
     const details=stale?'Check the arm locally · torque unknown':power==='release_all'?'Keep supporting the arm while the device checks every motor':
@@ -419,28 +400,28 @@
       off?'Shoulder idle · 7 servos off · Keep the arm supported':
       m?.parked?'Elbow powered · Support the arm before releasing torque':'';
     $('console-bar').classList.toggle('power-warning',alarm);
-    set('manual-state',live&&state?state:a?.demo?'Simulated motors':copying?'Physical mirror':!live?'Simulation':
-      gesture?.starting?'Reading motors':gesture?.requested?'Driving':s?.phase==='parking'?'Parking':
-      s?.phase==='manual'?'Driving':why?'Waiting':m?.running?'Holding':'Ready');
-    set('manual-status',live&&(stale||locked||parking())&&details||why||problem||live&&details||(!live&&!$('motors-notice').hidden&&$('motors-notice').textContent)||(live?(s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag engages the motors':'Release to brake · Esc to stop'):
-      copying?'The physical arm follows the simulator':'Physical arm independent'));
-    if(!live)return;
-    set('selection-label',locked?'Return to controls before driving':parking()?'Moving to the folded position':view?.driveMode?'Drag to move the gripper':view?.selected?.label||'Drag a link to rotate the joint');
-    set('pose-source',q?'MEASURED POSE':m?.running?'WAITING FOR ENCODERS':'PREVIEW · NO ENCODER DATA');
+    set('manual-state',state|| (a?.demo?'Simulated motors':gesture?.starting?'Reading motors':
+      gesture?.requested||s?.phase==='manual'?'Driving':why?'Waiting':m?.running?'Holding':'Ready'));
+    set('manual-status',(stale||locked||parking())&&details||why||problem||details||
+      (s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag or jog engages the motors':'Release to brake · Esc to stop'));
+    $('arm-hud').classList.toggle('waiting',!q);
+    set('pose-source',q?'MEASURED POSE':stale?'Feedback lost':off?'Torque off':locked?'Check torque':
+      m?.running?'Waiting for encoders':m?.parked?'Parked':'Waiting for encoders');
+    set('pose-hint',q?'':stale||locked||m?.running||m?.parked?'No live pose available':'The first camera drag or jog engages the motors and starts the live view.');
     set('clearance',q&&Number.isFinite(s?.clearance_mm)?s.clearance_mm+' mm model clearance':'');
     const rtt=$('transport-rtt').textContent;
     set('jog-latency',rtt&&rtt!=='—'?'EdgeWire · '+rtt+' ms':'');
     axes.forEach((out,i)=>{out.value=!q?'—':i===7?(q[i]*1000).toFixed(0)+' mm':(q[i]/rad).toFixed(1)+'°';});
-    if(view&&current?.arm?.geometry){
-      const display=q||(!m?.running&&current.arm.home);
-      if(display)view.setState(display,current.arm.geometry,null,{});
-      $('arm').style.visibility=display?'':'hidden';
+    if(view){
+      if(q)view.setState(q,current.arm.geometry,null,{});
+      else view.q=view.lastScene=null;
+      $('arm').style.visibility=q?'visible':'hidden';
     }
   }
   // Warm only the reliable channel. The probe neither opens serial ports
   // nor claims a motor lease. All bus commands require a fresh challenge.
   async function probe(){
-    if(!available||warming||gesture||powerAction()||parking()||!live||!simulationLive()||!owned||
+    if(!live||warming||gesture||powerAction()||parking()||!simulationLive()||!owned||
         probeSession===session&&time()-probeAt<45000)return;
     const viewer=window.motorAccess(arm());
     if(!viewer?.managed||!viewer.open)return;
@@ -449,10 +430,10 @@
     catch(e){if(viewer===window.motorAccess(arm())){problem=e.message;probeAt=time()-40000;}}
     finally{warming=false;}
   }
-  window.teleop={observe,model,end,cameraLost:feed=>{
+  window.teleop={observe,end,cameraLost:feed=>{
     if(parkViewer&&feed===feeds.head)stop();
     if(gesture&&(feed===feeds.head||feed===feeds[gesture.source]))end('Camera lost');
-  },get live(){return live;},get available(){return available;},get engaged(){return !!gesture;}};
+  },get live(){return live;},get engaged(){return !!gesture;}};
   setInterval(tick,40);
   setInterval(()=>{render();probe();},100);
 })();

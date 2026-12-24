@@ -178,7 +178,9 @@
 
   const query = new URLSearchParams(location.search);
   function showSource() {
-    id('source-label').hidden = !dashboard;
+    const managed = window.teleop?.live;
+    if (managed) id('source').value = 'usb';
+    id('source-label').hidden = !dashboard || !!managed;
     id('usb').hidden = !usb();
     id('forwarded').hidden = usb();
     const sample = id('sample');
@@ -190,6 +192,10 @@
       : 'Use joint_1.pos through joint_7.pos, then gripper.pos. Supply all eight measured values.';
   }
   id('source').value = dashboard && !cameras.some(name => query.has(name)) ? 'usb' : 'forwarded';
+  window.useLiveObservation = () => {
+    invalidate();
+    showSource();
+  };
   id('source').onchange = showSource;
   showSource();
   id('head').value = query.get('head') ?? 'http://127.0.0.1:18083/stream.mjpg';
@@ -207,6 +213,7 @@
   } catch { /* Session storage is optional. */ }
 
   function swap(mode) {
+    if (window.teleop?.live) return;
     const url = new URL(location.href);
     const p = mode === 'apply' ? profile() : null;
     if (mode === 'auto' || p?.cameras.head.url) url.searchParams.delete('scene');
@@ -288,7 +295,8 @@
       ['mirroring','holding'].includes(state.phase) && !state.note && !state.gesture &&
       Number.isSafeInteger(state.sampled_ms) && inRange(arm.feedback_ms-state.sampled_ms,0,249) &&
       Array.isArray(state.actual) && state.actual.length === 7 && state.actual.every(Number.isFinite) &&
-      inRange(state.gap_mm,0,60), 'Wait for fresh physical encoder readings or choose a typed pose.');
+      inRange(state.gap_mm,0,60), window.teleop?.live ? 'Preview needs live encoders. Wait for the arm to hold still after manual control.' :
+        'Wait for fresh physical encoder readings or choose a typed pose.');
     return state;
   }
 

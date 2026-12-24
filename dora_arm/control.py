@@ -95,10 +95,14 @@ class ControlGate:
                         not m or m['session'] != session or gesture != m['gesture'] or
                         m['until'] is None or now >= m['until']):
                     raise ValueError('Manual gesture expired. Release and drag again.')
-                if (not enabled or stop or reset or cartesian or reset_scene or data.get('random_ball')
+                if (stop or reset or cartesian or reset_scene or data.get('random_ball')
                         or 'block_action' in data or 'block_id' in data):
                     raise ValueError('Manual control accepts only joint and gripper targets.')
                 self.last_sequence, self.owner_until = seq, now+1.5
+                if not enabled:
+                    # End only this gesture. Never publish a release pose to Dora.
+                    self.manual, self.active_until = None, 0.
+                    return dict(sequence=seq, accepted=True)
                 self.active_until = m['until'] = min(now+MANUAL_TIMEOUT, challenge_deadline)
                 m['target'] = dict(sequence=seq, positions=positions, until=m['until'])
                 return dict(sequence=seq, accepted=True)

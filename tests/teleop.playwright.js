@@ -32,11 +32,14 @@ async function testFrames(page) {
 const distance = (a,b) => Math.max(...a.map((n,i)=>Math.abs(n-b[i])));
 
 async function exercise(page, url) {
-  const errors = [], sent = [], actions = [];
+  const errors = [], sent = [], actions = [], gestures = new Set();
   page.on('pageerror', e=>errors.push(e.message));
   page.on('websocket', ws=>ws.on('framesent', ({payload})=>sent.push(JSON.parse(payload))));
   page.on('request', req=>{
-    if (req.url().endsWith('/api/gem')) actions.push(req.postDataJSON().action);
+    if (!req.url().endsWith('/api/gem') || req.method()!=='POST') return;
+    const data = req.postDataJSON();
+    actions.push(data.action);
+    if (data.op==='arm' && data.action==='manual') gestures.add(data.gesture);
   });
   await page.route('**/*', route=>new URL(route.request().url()).origin===url.origin ?
     route.continue() : route.abort());
@@ -55,6 +58,37 @@ async function exercise(page, url) {
     const data = response.request().postDataJSON();
     return data.op==='arm' && data.action===action;
   });
+  async function motorControlsOnly() {
+    const simulator = ['mode-tasks','task-mirror','mirror-start','tray-view','drive-mode',
+      'orbit-mode','scene-switch','scene-reset','scene-random','shuffle-blocks','demo-toggle',
+      'gem-run','gem-act','gem-xvla','order-text','gh-virtual','move','set-tool','joint-0',
+      'home','record-motion','replay-motion'];
+    const visible = await page.locator(simulator.map(id=>'#'+id+':visible').join(','))
+      .evaluateAll(items=>items.map(item=>item.id));
+    assert.deepEqual(visible,[], 'Unexpected simulator controls');
+    assert.equal(await page.locator('#jog-axes button:visible').count(),16);
+    assert.ok(await page.locator('#manual-stop').isVisible());
+  }
+  async function modelIsReadOnly() {
+    const surface = page.locator('#arm');
+    await surface.waitFor();
+    await surface.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    const box = await surface.boundingBox();
+    const x = box.x+box.width/2, y = box.y+box.height/2;
+    const before = await mirror(), requests = actions.length, packets = sent.length;
+    const orbit = await page.evaluate(()=>[view.yaw,view.pitch,view.distance]);
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+72,y-32,{steps:6});
+    await delay(250);
+    await page.mouse.up();
+    assert.ok(!actions.slice(requests).includes('manual'), 'Dragging the model engaged the motors');
+    assert.ok(!sent.slice(packets).some(f=>f.enabled), 'Dragging the model sent movement');
+    assert.deepEqual(await page.evaluate(()=>[view.yaw,view.pitch,view.distance]),orbit);
+    const angles = await page.evaluate(()=>view.q.slice(0,7).map(q=>q*180/Math.PI));
+    assert.ok(distance(before.state.actual,angles)<.1,'Dragging the model edited the displayed pose');
+    assert.ok(distance(before.state.actual,(await mirror()).state.actual)<.1);
+  }
   async function confirmPowerAction(button, action) {
     const dialog = page.locator('#motor-confirm');
     const yes = dialog.locator('#motor-accept');
@@ -93,10 +127,11 @@ async function exercise(page, url) {
     }
   }
   try {
+    // Stale bookmarks must not replace the motor console's two USB views.
+    url.searchParams.set('scene','virtual');
     await page.goto(url.href);
     await page.locator('#connection.live').waitFor({state:'attached'});
-    await page.locator('#scene-overlay').waitFor({state:'hidden'});
-    await page.locator('#mode-manual').waitFor();
+    await page.locator('#manual-policies').waitFor();
     for (const panel of ['wrist','head']) {
       const screen = page.locator('#'+panel+'-frame canvas[width="640"]:visible');
       await screen.waitFor();
@@ -108,11 +143,13 @@ async function exercise(page, url) {
     }
     await delay(450);
     assert.equal((await mirror()).running, false, 'Opening the page started motors');
-    assert.equal(sent.some(f=>f.enabled), false, 'Opening the page sent a movement');
+    assert.equal(sent.some(f=>f.type==='target'), false, 'Opening the page sent a target');
     assert.ok(!actions.includes('manual') && !actions.includes('mirror'));
-    assert.match(await page.locator('#pose-source').textContent(), /preview/i);
+    await motorControlsOnly();
+    assert.ok(!await page.locator('#arm').isVisible() || await page.evaluate(()=>!view?.q),
+      'Displayed an arm pose without encoder feedback');
     await screenshot();
-    await page.locator('#arm').click();
+    await page.locator('#wrist-frame').click();
     assert.ok(!actions.includes('manual'), 'A click without a drag requested motion');
 
     // Cold park must operate without first starting a manual drag or a mirror.
@@ -149,27 +186,27 @@ async function exercise(page, url) {
     assert.equal(resume.request().postDataJSON().confirmed,true);
     assert.equal((await resume.json()).ok,true);
     await page.waitForFunction(()=>!current.gem.arm.mirror.release_locked);
-    await page.locator('#arm').click();
+    await page.locator('#head-frame').click();
     await delay(400);
     assert.equal((await mirror()).running,false,'Acknowledgement powered the motors');
     assert.ok(!sent.some(f=>f.enabled) && !actions.includes('manual') && !actions.includes('mirror'));
     console.log('Cold park, verified release and motion-free acknowledgement passed.');
 
-    async function drag(selector, dx, dy, stop=false) {
+    async function move(selector, dx=0, dy=0, stop=false) {
       const surface = page.locator(selector);
-      await surface.scrollIntoViewIfNeeded();
+      await surface.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
       const box = await surface.boundingBox();
       const x = box.x+box.width/2, y = box.y+box.height/2;
       await page.mouse.move(x,y);
       const started = armResponse('manual');
       await page.mouse.down();
-      await page.mouse.move(x+dx/4,y+dy/4);
+      if (dx||dy) await page.mouse.move(x+dx/4,y+dy/4);
       const accepted = await started;
       const response = await accepted.json();
       assert.ok(response.ok, selector+' refused: '+response.error);
       assert.equal(!!accepted.request().postDataJSON().wrist, selector==='#wrist-frame');
       const before = response.state.actual;
-      await page.mouse.move(x+dx,y+dy,{steps:5});
+      if (dx||dy) await page.mouse.move(x+dx,y+dy,{steps:5});
       await page.waitForFunction(initial=>{
         const m = current.gem.arm.mirror;
         return m.gesture && m.state.phase==='manual' &&
@@ -192,7 +229,7 @@ async function exercise(page, url) {
         await page.mouse.move(x-dx,y-dy);
         await page.mouse.up();
       } else {
-        assert.ok(sent.slice(release).some(f=>f.type==='target' && !f.enabled));
+        assert.ok(sent.slice(release).some(f=>f.type==='target' && !f.enabled && f.manual===moved.gesture));
       }
       await delay(400); // let the bounded deceleration complete
       const held = await mirror();
@@ -205,12 +242,14 @@ async function exercise(page, url) {
       console.log(selector, stop?'stop':'release', after.state.actual);
     }
 
-    await drag('#arm',48,-14);
-    assert.match(await page.locator('#pose-source').textContent(), /measured/i);
+    await move('#wrist-frame',-38,-16);
+    assert.match(await page.locator('#pose-source').textContent(), /measured|encoder/i);
+    await modelIsReadOnly();
     await page.evaluate(()=>window.scrollTo(0,0));
     await screenshot('-measured');
-    await drag('#wrist-frame',-38,-16);
-    await drag('#head-frame',36,15);
+    await move('#head-frame',36,15);
+    await move('#jog-up');
+    await move('#jog-axes > div:first-child button:last-child');
     await page.keyboard.down('r');
     await page.waitForFunction(()=>current.gem.arm.mirror.state.gap_mm>1);
     await page.keyboard.up('r');
@@ -218,15 +257,15 @@ async function exercise(page, url) {
     const held = await mirror();
     assert.ok(held.state.gap_mm>1);
     await page.waitForFunction(mm=>Math.abs(view.q[7]*1000-mm)<.2,held.state.gap_mm);
-    await page.locator('#mode-tasks').click();
-    await page.locator('#order-text').waitFor();
-    assert.equal(await page.locator('#mode-tasks').getAttribute('aria-pressed'),'true');
-    await page.locator('#mode-manual').click();
-    await page.locator('#manual-stop').waitFor();
-    assert.equal(await page.locator('#mode-manual').getAttribute('aria-pressed'),'true');
+    const viewer = await page.evaluate(()=>session);
+    await page.locator('#manual-policies').click();
+    await page.locator('#gh-setup[open] #gh-model').waitFor();
+    await motorControlsOnly();
+    assert.equal(await page.evaluate(()=>session),viewer,'Policy panel replaced the control session');
     assert.equal((await mirror()).state.phase, 'holding');
-    assert.ok(distance(held.state.actual,(await mirror()).state.actual)<.1, 'Mode change moved motors');
-    await drag('#arm',-54,12,true);
+    assert.ok(distance(held.state.actual,(await mirror()).state.actual)<.1, 'Opening policies moved motors');
+    await screenshot('-policies');
+    await move('#head-frame',-54,12,true);
     // Reload during a jog. No key-up can reach the original control session.
     await page.keyboard.down('d');
     await page.waitForFunction(()=>current.gem.arm.mirror.state.phase==='manual');
@@ -238,8 +277,12 @@ async function exercise(page, url) {
     const reconnected = await mirror();
     assert.equal(reconnected.state.phase,'holding');
     assert.ok(!reconnected.gesture && !actions.slice(sentBeforeReload).includes('manual'));
+    assert.ok(sent.filter(f=>f.type==='target'||f.enabled).every(f=>f.type==='target' &&
+      /^[0-9a-f]{32}$/.test(f.manual) && gestures.has(f.manual) && !f.cartesian),
+      'Every target including release must belong to a manual gesture');
+    assert.ok(!actions.includes('mirror') && !sent.some(f=>f.reset_scene || f.block_action));
     assert.deepEqual(errors,[]);
-    console.log('Teleoperation, camera handoff, gripper, mode switch, stop and reconnect passed.');
+    console.log('Read-only model, camera steering, jogs, gripper, policies, stop and reconnect passed.');
   } catch (e) {
     console.error({errors,actions,mirror:await mirror(),status:await page.locator('#manual-status').textContent()});
     await screenshot('-error');

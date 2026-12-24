@@ -478,36 +478,27 @@ body:has(.camera.expanded){overflow:hidden}
 }
 
 /* The same workspace and camera streams stay mounted across mode changes. */
-.manual-only,#console-bar[hidden],#task-mirror[hidden]{display:none}
-.has-console header{position:relative}
+.manual-only,#console-bar[hidden]{display:none}
+.manual header{position:relative}
 #console-bar{display:flex;align-items:center;gap:18px;padding:12px 0;border-bottom:1px solid var(--rule);
   position:sticky;top:0;z-index:18;background:var(--paper)}
-.has-console:has(.camera.expanded) #console-bar{position:static}
-#console-bar nav{display:flex}
+.manual:has(.camera.expanded) #console-bar{position:static}
 #console-bar button{padding:9px 16px;min-height:40px;font-size:14px;white-space:nowrap}
-#console-bar [aria-pressed=true]{opacity:1;color:white;background:var(--blue);border-color:var(--blue)}
 .console-state{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px;margin-right:auto}
 .console-state b{font-size:15px;white-space:nowrap}
 #manual-status{color:var(--muted);font-size:13px}
 #manual-stop,#manual-stop:hover{border-color:#ac3129;background:#ae3228;color:white}
 #manual-stop:hover{background:#851f18}
 #manual-stop span{margin-right:5px}
-.has-console:has(.camera.expanded) #manual-stop{position:fixed;right:3vw;top:2vh;z-index:110}
-#motor-options{margin:14px 0;cursor:pointer;font-weight:600}
-.has-console #motors[data-drive=open] #encoder-panel,
-.has-console:not(.motor-options-open) #motors,
-.has-console.manual :is(.intro,#packing,#order-trace,.drive-help,.task-strip,.policy-row,#gem-planner,
- #gem-results,#recording-panel,.workspace,#motors,#scene-note,#tray-view,.scene-hud){display:none!important}
+.manual:has(.camera.expanded) #manual-stop{position:fixed;right:3vw;top:2vh;z-index:110}
+.manual :is(.intro,#packing,#order-trace,.drive-help,.task-strip,.policy-row,#gem-planner,
+ #gem-results,#recording-panel,.workspace,#motors,#scene-note,.viewport-panel .view-modes,.scene-caption,.sim-title,.scene-hud){display:none!important}
 .manual #manual-readme{display:block;font-size:13px;color:var(--muted);padding:12px 0}
 .manual #manual-readme strong{font-size:14px;color:var(--ink);margin-right:10px}
 .manual #arm-hud{display:flex;gap:16px;justify-content:space-between;position:absolute;inset:14px 16px auto;
   pointer-events:none;color:#e4ecff;font:11px/1.4 var(--mono)}
 .manual #arm-hud>:not(:empty){background:#0b1325df;padding:3px 6px}
 .manual #pose-source{color:#a1e6d4}
-.has-console :is(#encoder-link,#mirror-start){display:none}
-.has-console #motors-notice:not([hidden]){display:block}
-.has-console #motors{scroll-margin-top:102px}
-.manual #motor-options{display:none}
 .manual #jog{display:block;padding:12px 0}
 .manual .jog-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
 .manual .jog-row>span:first-child{margin-right:12px}
@@ -543,11 +534,10 @@ body:has(.camera.expanded){overflow:hidden}
 @media(max-width:1190px){.manual #jog-axes{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:980px){
  #console-bar{flex-wrap:wrap;gap:8px 12px}
- #console-bar nav{margin-right:auto}
  .console-state{order:4;width:100%}
  .manual .jog-row>span:first-child,.manual .jog-row kbd{display:none}
  .manual .jog-row label{margin-left:0}
- .has-console .camera-frame{scroll-margin-top:124px}
+ .manual .camera-frame{scroll-margin-top:124px}
 }
 @media(max-width:680px){
  #console-bar{padding:10px 0}
@@ -570,13 +560,22 @@ body:has(.camera.expanded){overflow:hidden}
 @media(max-width:980px){
  #manual-power{order:3;margin-left:auto}
  #console-bar #manual-stop{order:2}
- #console-bar #task-mirror{order:3}
 }
 @media(max-width:680px){
  #manual-power{width:100%}
  #manual-power button{flex:1}
- .has-console .camera-frame{scroll-margin-top:180px}
+ .manual .camera-frame{scroll-margin-top:180px}
 }
 
 .manual #jog[inert]{opacity:.58}
-.manual #arm[aria-disabled=true],.manual:has(#jog[inert]) .camera-frame[data-source=scene]{cursor:default}
+.manual:has(#jog[inert]) .camera-frame[data-source=scene]{cursor:default}
+
+.connecting main>:not(footer){display:none!important}
+.manual .viewport-panel .manual-only{display:block}
+.manual #arm{pointer-events:none;touch-action:auto}
+.manual #arm-hud.waiting{inset:0;flex-direction:column;align-items:center;justify-content:center;
+  background:var(--navy);text-align:center;padding:24px;gap:8px}
+.manual #arm-hud.waiting>*{background:none}
+.manual #arm-hud.waiting b{font:600 18px Archivo,Arial,sans-serif;color:white}
+.manual #pose-hint{font:14px/1.5 Archivo,Arial,sans-serif;color:#b6c7dc;max-width:32ch}
+.manual #gh-setup{scroll-margin-top:185px}

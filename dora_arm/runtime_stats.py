@@ -71,6 +71,22 @@ def _mib(path):
     return round(size / (1024 * 1024), 1) if size is not None else None
 
 
+def available_memory_mib(meminfo=Path('/proc/meminfo'), root=Path('/sys/fs/cgroup')):
+    """Estimate shared Jetson RAM available within the host and workload limits."""
+    host = _counter(meminfo, b'MemAvailable:')
+    available = [] if host is None else [host * 1024]
+    limit = _counter(root / 'memory.max')
+    if limit is not None:
+        used = _counter(root / 'memory.current')
+        if used is not None:
+            # Checkpoint file pages can remain charged after eviction. Discount
+            # only the inactive file cache, never anonymous memory or swap.
+            inactive = _counter(root / 'memory.stat', b'inactive_file') or 0
+            working_set = max(0, used - inactive)
+            available.append(max(0, limit - working_set))
+    return min(available) // (1024 * 1024) if available else None
+
+
 class ResourceSampler:
     """Report CPU as 100% per busy core and cgroup usage and limit in MiB."""
 

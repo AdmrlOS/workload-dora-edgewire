@@ -18,10 +18,10 @@ for (const invalid of [null,{}, {...sample,actual:[0,0,0,0]},
 }
 const tip = p => ArmView.gemPose(p,geometry).points[7];
 const dot = (a,b) => a.reduce((s,v,i)=>s+v*b[i],0);
-const orbit = {x:[1,0,0],y:[0,0,1]};
+assert.throws(()=>cameraPlane('model',q,geometry),/physical camera/);
 for (const pose of [home,q,Array(8).fill(0)]) {
-  for (const source of ['model','head','wrist']) {
-    const {x,y} = cameraPlane(source,pose,geometry,orbit);
+  for (const source of ['head','wrist']) {
+    const {x,y} = cameraPlane(source,pose,geometry);
     assert.ok(Math.abs(dot(x,y))<1e-5);
     for (const axis of [x,y]) {
       for (const scale of [.008,-.008,1000,-1000]) {
