@@ -42,13 +42,12 @@ GEOMETRY = dict(
     },
 )
 PERIOD = 0.005
-# What the motors on the bench arm sustain, the gripper in m/s and m/s². J1 to J4 measured moving together on
-# the 7.4 V servo supply: speed in rad/s and acceleration in rad/s².
-# With the gripper's weight J7 trailed by 15 degrees at 1.6 rad/s, which ended a session.
-# It now trails by 4. The others are slowed as a precaution.
-# The simulated arm keeps to this while the real one copies it.
-BENCH_PACE = [(1.6, 6.), (1.8, 8.), (2.3, 14.), (1.8, 8.),
-              (1.3, 5.), (1.3, 5.), (1., 3.5), (.06, .6)]
+# What the bench arm sustains: speed in rad/s and acceleration in rad/s², the gripper in m/s and m/s².
+# The motors can do about twice this speed and four times this acceleration, but the printed
+# parts and the post bounced until the arm came apart. The simulated arm keeps to this while
+# the real one copies it.
+BENCH_PACE = [(.8, 1.6), (.8, 1.6), (1., 2.4), (.9, 2.),
+              (.7, 1.6), (.7, 1.6), (.7, 1.6), (.06, .6)]
 JOINT_FLOOR, TIP_FLOOR = .045, .024
 
 

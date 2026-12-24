@@ -30,8 +30,8 @@ LIMITS = (-5, 150), (-90, 27), (-90, 90), (-85, 115), (-90, 90), (-50, 75), (-60
 # elbow sags without torque, so it keeps its own.
 REST = 31, -4, 0, 105, 30, -48, 0
 # A little more than BENCH_PACE, to close a gap: deg/s and deg/s².
-SPEED = 135, 135, 150, 150, 110, 110, 110
-ACCELERATION = 800, 800, 1100, 1100, 600, 600, 600
+SPEED = 60, 60, 75, 66, 52, 52, 52
+ACCELERATION = 180, 180, 260, 220, 180, 180, 180
 
 # Capsules in metres: the links' radii include the printed yokes.
 UPPER, FOREARM, HAND = .035, .045, .045

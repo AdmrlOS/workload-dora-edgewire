@@ -74,7 +74,7 @@ class BodyTests(unittest.TestCase):
 
     def test_it_keeps_up_with_a_moving_target(self):
         tracker = Tracker([80, -30, 0, 60, 0, 0, 0])
-        wave = lambda t: [80+30*math.sin(3*t), -30, 0, 60+25*math.sin(3*t), 0, 20*math.sin(3*t), 0]
+        wave = lambda t: [80+30*math.sin(t), -30, 0, 60+25*math.sin(t), 0, 20*math.sin(t), 0]
         worst = 0
         for i in range(400):
             t = i*.01
@@ -105,13 +105,13 @@ class MirrorTests(unittest.TestCase):
         self.run_for(.5, HOME_DEG)
         self.assertEqual(self.mirror.phase, 'joining')
         self.assertLessEqual(max(map(abs, self.mirror.tracker.velocity)), max(body.SPEED)*mirror.SLOW+1)
-        self.run_for(5, HOME_DEG)
+        self.run_for(11, HOME_DEG)
         self.assertEqual(self.mirror.phase, 'mirroring')
         for a, b in zip(self.motors.actual, HOME_DEG):
             self.assertAlmostEqual(a, b, delta=.5)
 
     def test_the_jaws_follow_the_simulator_and_keep_their_grip_while_held(self):
-        self.run_for(6, HOME_DEG, .05)
+        self.run_for(12, HOME_DEG, .05)
         self.assertAlmostEqual(self.motors.gap, .05)
         self.run_for(.1, HOME_DEG, .02)
         self.assertAlmostEqual(self.motors.gap, .05-.1*mirror.GRIP_SPEED, delta=.002)
@@ -136,7 +136,7 @@ class MirrorTests(unittest.TestCase):
                 break
             self.assertLess(math.hypot(a-x, b-y), .02)
             self.assertEqual(self.motors.gap, 0)
-        self.run_for(8, HOME_DEG, .06)
+        self.run_for(16, HOME_DEG, .06)
         self.assertEqual(self.mirror.phase, 'mirroring')
         self.assertAlmostEqual(self.motors.gap, .06)
 
@@ -145,7 +145,7 @@ class MirrorTests(unittest.TestCase):
         self.motors.actual = [7.8, -5.5, -94.5, .4, 90., 4.6, -1.1]
         self.assertTrue(body.over_edge(self.motors.actual))
         self.mirror = mirror.Mirror(self.motors)
-        for _ in range(600):
+        for _ in range(1300):
             self.run_for(.01, HOME_DEG)
             pose = self.mirror.tracker.pose
             if body.over_edge(pose):
@@ -153,7 +153,7 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(self.mirror.phase, 'mirroring')
 
     def test_a_silent_simulator_stops_the_arm(self):
-        self.run_for(6, HOME_DEG)
+        self.run_for(12, HOME_DEG)
         self.mirror.pose(REST, [-100., 0, 0, 0, 0, 0, 0], self.now, 0.)
         self.run_for(1)
         held = self.mirror.tracker.pose[:]
@@ -180,7 +180,7 @@ class MirrorTests(unittest.TestCase):
             self.motors = mirror.DemoMotors()
             self.motors.actual = start
             self.mirror, lowest = mirror.Mirror(self.motors), clearance(start)
-            for _ in range(500):
+            for _ in range(1600):
                 self.run_for(.01, HOME_DEG)
                 self.assertGreater(clearance(self.mirror.tracker.pose), lowest-.005)
             self.assertEqual(self.mirror.phase, 'mirroring')
@@ -198,8 +198,8 @@ class MirrorTests(unittest.TestCase):
             self.motors.actual = start
             self.mirror = mirror.Mirror(self.motors)
             nearest = off_the_clamp(start)
-            for i in range(2000):
-                if i == 600:
+            for i in range(4500):
+                if i == 1600:
                     self.assertEqual(self.mirror.phase, 'mirroring')
                     self.mirror.park()
                 if not self.run_for(.01, HOME_DEG):
@@ -211,7 +211,7 @@ class MirrorTests(unittest.TestCase):
         self.motors.actual = [9., -15., 30., 41., 2., 19., 23.]
         self.mirror = mirror.Mirror(self.motors)
         self.mirror.park()
-        self.assertFalse(self.run_for(30))
+        self.assertFalse(self.run_for(60))
 
     def test_it_parks_again_from_its_parking_pose_without_nearing_the_shoulder(self):
         self.mirror.park()
@@ -220,17 +220,17 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(self.mirror.phase, 'parked')
 
     def test_it_parks_with_the_elbow_folded_towards_the_post(self):
-        self.run_for(5, [-5, -88, 59, 107, 18, -33, -32])
+        self.run_for(10, [-5, -88, 59, 107, 18, -33, -32])
         self.mirror.park()
-        self.assertFalse(self.run_for(30))
+        self.assertFalse(self.run_for(60))
 
     def test_it_parks_from_any_pose_before_releasing(self):
         rng = random.Random(9)
         for _ in range(12):
             self.setUp()
-            self.run_for(4, [rng.uniform(*limit) for limit in LIMITS])
+            self.run_for(8, [rng.uniform(*limit) for limit in LIMITS])
             self.mirror.park()
-            self.assertFalse(self.run_for(30))
+            self.assertFalse(self.run_for(60))
             self.assertFalse(self.motors.powered)
             for a, b in zip(self.motors.actual, REST):
                 self.assertAlmostEqual(a, b, delta=5)

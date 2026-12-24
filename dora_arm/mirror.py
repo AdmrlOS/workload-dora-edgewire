@@ -22,7 +22,7 @@ from .shoulder import CANable, CLOSED_LOOP, Feedback, IDLE, command, state_frame
 PERIOD = .01
 LAG = 0, .09, .06, .09, .07, .07, .07  # s. Each motor trails a moving goal by this much, so its goal leads by it.
 STALE = .25          # s without a simulated pose before the arm stops and waits.
-SLOW = .35           # Speed factor while joining the simulator or parking.
+SLOW = .5            # Speed factor while joining the simulator or parking.
 # deg between command and encoder, and consecutive samples of it, some 30 ms apart.
 ERROR, ERROR_TICKS = (14, 14, 14, 14, 10, 10, 10), (36, 12, 12, 12, 6, 6, 6)
 LOAD_TICKS = 20      # Consecutive samples above the joint's LOAD, in % of stall torque.

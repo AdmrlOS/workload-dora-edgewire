@@ -334,7 +334,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         return control
 
     async def reach(self, control, phase):
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(20):
             while control.mirror.state and control.mirror.state['phase'] != phase:
                 await asyncio.sleep(.02)
 
@@ -349,7 +349,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'Park the arm'):
             await self.ask(control, 'connect', 'sts')
         await self.ask(control, 'park')
-        async with asyncio.timeout(8):
+        async with asyncio.timeout(20):
             while control.mirror.running:
                 await asyncio.sleep(.05)
         self.assertEqual(control.mirror.note, 'Parked. Only the elbow is still powered, to hold itself up.')

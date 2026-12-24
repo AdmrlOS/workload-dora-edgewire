@@ -200,7 +200,7 @@ class Skill:
         self.state['stage'] = name
         first = self.seq+1
         stopping = False
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(12):  # The bench arm needs up to 5 s for its longest move.
             while True:
                 s = self.control.state()
                 if not s['operator']['owned']:
