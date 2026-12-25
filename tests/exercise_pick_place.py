@@ -68,6 +68,10 @@ async def exercise(url, *, prepare_only=False):
                 await move([*ball[:2],scene['lift_height']]);assert latest['ball']['p'][2]>scene['lift_height']-.02
                 await move([*scene['drop_zone'][:2],scene['lift_height']]);assert latest['ball']['held']
                 await move(gap=.06);await wait(lambda:latest['ball']['placed'],4)
+                # Foxglove samples replay at 30 Hz. Keep the result visible
+                # across several frames before the 200 Hz driver resets it.
+                await asyncio.sleep(.15)
+                assert latest['ball']['placed'], 'The ball did not stay on the pad'
                 result=dict(status='passed',scope='Actual Dora controller and simulated driver through HTTP/WebSocket',
                     final_ball=latest['ball'],received_fast_feedback=frames,
                     checks=['Cartesian IK','gripper capture','lift','transport','release','gravity and pad contact'])
