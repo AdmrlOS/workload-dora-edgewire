@@ -336,7 +336,8 @@ class Arm:
                 self.publish()
                 # Starting the mirror needs a recent sample, before any motor is connected.
                 busy = self.can_mirror or any(b.process for b in self.buses.values())
-                await asyncio.sleep(.1 if busy else 1)
+                # Include new encoder samples at the worker's report rate.
+                await asyncio.sleep(.05 if self.mirror.running else .1 if busy else 1)
         finally:
             await self.mirror.close()
             await asyncio.gather(*(b.disconnect() for b in self.buses.values()))
@@ -439,10 +440,19 @@ class Arm:
                 or type(wrist) is not bool or gesture in self.used_gestures):
             raise ValueError('Start a fresh manual gesture.')
         source = data.get('source')
-        if self.admiral and (source not in ('head', 'wrist', 'keyboard', 'button') or wrist != (source == 'wrist')):
-            # Earlier dashboards could also send a drag from the 3D model.
-            raise ValueError('Update the dashboard and use a USB camera or a movement control.')
+        if self.admiral and (source not in ('head', 'wrist', 'keyboard', 'button', 'projection') or wrist != (source == 'wrist')):
+            raise ValueError('Update the dashboard and use the live arm controls.')
+        axis = data.get('axis')
+        if axis is not None and (type(axis) is not int or not 0 <= axis <= 7 or
+                                 source not in ('button', 'keyboard', 'projection') or
+                                 source == 'projection' and axis == 7):
+            raise ValueError('Invalid manual axis.')
         self.manual_check(session, wrist)
+        # Picking a link requires an existing measured pose. An old drawing
+        # must never cause a cold motor start.
+        if source == 'projection':
+            if not self.mirror.running or self._measured().get('phase') != 'holding':
+                raise ValueError('Wait for a live holding pose before dragging the arm.')
         if self.gesture:
             # A release may have reached the gate just before the next
             # gesture, between two ticks of the 100 Hz feed.
@@ -470,7 +480,7 @@ class Arm:
         self.session, self.gesture, self.wrist = session, gesture, wrist
         self.manual_ack, self.sent = False, None
         self.mirror.note = ''
-        self.mirror.tell(do='begin_manual', gesture=gesture, until=deadline)
+        self.mirror.tell(do='begin_manual', gesture=gesture, until=deadline, axis=axis)
         return dict(ok=True, state=state)
 
     async def _prepare_manual(self):

@@ -29,6 +29,9 @@ STALE = .25          # s without a simulated pose before the arm stops and waits
 SLOW = .5            # Speed factor while joining the simulator or parking.
 MANUAL_DEGREES = 5.  # Maximum lead from the latest encoder when a packet arrives.
 MANUAL_GAP = .006    # Same limit for the jaws, in metres.
+# Four 40 ms browser command intervals bridge a 100 ms encoder update,
+# packet alignment and a little jitter without predicting further travel.
+MANUAL_RAMP = .16
 # deg between command and encoder, and consecutive samples of it, some 30 ms apart.
 ERROR, ERROR_TICKS = (14, 14, 14, 14, 10, 10, 10), (36, 12, 12, 12, 6, 6, 6)
 LOAD_TICKS = 20      # Consecutive samples above the joint's LOAD, in % of stall torque.
@@ -457,10 +460,15 @@ class Mirror:
         if self.phase in ('joining', 'mirroring', 'parking', 'manual'):
             self.phase, self.route = 'holding', [self.tracker._braking(self.tracker.velocity)]
 
-    def begin_manual(self, gesture, until):
+    def begin_manual(self, gesture, until, axis=None):
         if self.phase != 'holding' or self.gesture:
             raise ArmError('Wait for the arm to hold before steering.')
         self.gesture, self.until, self.direct = gesture, until, True
+        # Encoders can differ from the holding command under load. Preserve
+        # that command on unselected axes instead of re-zeroing on each jog.
+        self.manual_axis = axis
+        self.anchor = self.tracker._braking(self.tracker.velocity)
+        self.anchor_gap = self.gap
         self.rise, self.note, self.stages, self.stuck = [], '', None, 0
         self.frame = self.frame_at = None
 
@@ -472,11 +480,34 @@ class Mirror:
         if now >= min(self.until, until):
             self.hold()
             return
+        if self.phase != 'manual':
+            self.reference = [*self.tracker.pose, self.gap]
+            self.remaining = [MANUAL_RAMP]*len(self.reference)
+        if self.manual_axis is not None:
+            q = [v if i == self.manual_axis else self.anchor[i] for i, v in enumerate(q)]
+            if self.manual_axis != 7:
+                gap = self.anchor_gap
+        previous = (*self.target, self.wanted)
         self.until, self.phase = until, 'manual'
         self.target = clip([clamp(v, a-MANUAL_DEGREES, a+MANUAL_DEGREES)
                             for v, a in zip(q, self.motors.actual, strict=True)])
         measured = self.motors.gap
-        self.wanted = clamp(gap, measured-MANUAL_GAP, measured+MANUAL_GAP)
+        self.wanted = clamp(gap, max(0, measured-MANUAL_GAP), min(JAWS_OPEN, measured+MANUAL_GAP))
+        # Identical packets renew the watchdog, never restart a ramp.
+        for i, end in enumerate((*self.target, self.wanted)):
+            if end != previous[i]:
+                self.remaining[i] = MANUAL_RAMP
+
+    def _manual_step(self, dt):
+        """Interpolate to the latest bounded goal, never predict beyond it."""
+        for i, (current, end) in enumerate(zip((*self.tracker.pose, self.gap), (*self.target, self.wanted))):
+            # A retreat or reversal discards any still-pending travel in
+            # the old direction. Tracker handles braking and clearance.
+            start = clamp(self.reference[i], min(current, end), max(current, end))
+            left = self.remaining[i]
+            self.reference[i] = end if dt >= left else start+(end-start)*dt/left
+            self.remaining[i] = max(0., left-dt)
+        return self.reference[:-1], self.reference[-1]
 
     def resume(self):
         if self.phase == 'holding' and not self.gesture:
@@ -569,10 +600,13 @@ class Mirror:
         target, moving, speed = self._target(now)
         if self.phase == 'parked':
             return False
-        self.tracker.step(target, moving, dt, speed)
+        # _target resolves stop and expiry before interpolation. Holding,
+        # parking and simulator trajectories bypass the manual ramp entirely.
+        goal, gap = self._manual_step(dt) if self.phase == 'manual' else (target, self.wanted)
+        self.tracker.step(goal, moving, dt, speed)
         if self.phase != 'holding' and not self.rise:
             step = GRIP_SPEED*speed*dt
-            self.gap = clamp(self.wanted, max(0, self.gap-step), min(JAWS_OPEN, self.gap+step))
+            self.gap = clamp(gap, max(0, self.gap-step), min(JAWS_OPEN, self.gap+step))
         self.motors.send(self.tracker.pose, self.tracker.velocity, self.gap)
         self._check(self.motors.poll())
         self.sampled_ms = time.monotonic_ns() // 1_000_000
@@ -626,7 +660,7 @@ def run(can, sts, source=None, out=sys.stdout, *, holding=False, release=False):
                         say(**_release_report(motors.release_all()))
                         return
                     if message.get('do') == 'begin_manual':
-                        mirror.begin_manual(message['gesture'], message['until'])
+                        mirror.begin_manual(message['gesture'], message['until'], message.get('axis'))
                     elif message.get('do') == 'manual':
                         mirror.manual(message['gesture'], message['q'], message['gap'], message['until'], time.monotonic())
                     elif message.get('do') == 'park':

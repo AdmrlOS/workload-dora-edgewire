@@ -572,7 +572,11 @@ body:has(.camera.expanded){overflow:hidden}
 
 .connecting main>:not(footer){display:none!important}
 .manual .viewport-panel .manual-only{display:block}
-.manual #arm{pointer-events:none;touch-action:auto}
+.manual #arm{pointer-events:auto;touch-action:none;cursor:default}
+.manual #arm.over-link{cursor:grab}
+.manual #arm.over-link:active{cursor:grabbing}
+.manual:has(#jog[inert]) #arm{cursor:default}
+.manual #arm-hud:not(.waiting) #pose-hint{font:inherit;color:white}
 .manual #arm-hud.waiting{inset:0;flex-direction:column;align-items:center;justify-content:center;
   background:var(--navy);text-align:center;padding:24px;gap:8px}
 .manual #arm-hud.waiting>*{background:none}

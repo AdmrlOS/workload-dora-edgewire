@@ -141,6 +141,70 @@ window.ArmView = class ArmView {
     const v=[...point,1],clip=[0,0,0,0];for(let i=0;i<4;i++)for(let j=0;j<4;j++)clip[i]+=this.vp[j*4+i]*v[j];
     const box=this.canvas.getBoundingClientRect();return [box.left+(clip[0]/clip[3]+1)*box.width/2,box.top+(1-clip[1]/clip[3])*box.height/2];
   }
+  // Hit-test the last measured drawing. Capture this mapping once at press;
+  // subsequent encoder reports must not move a drag onto another joint.
+  manualPick(x,y){
+    if(!this.manual||this.physical||this.optical||!this.gem||!this.groups?.length||
+       !this.q||this.points?.length!==8||!Number.isFinite(x)||!Number.isFinite(y))return null;
+    const b=this.canvas.getBoundingClientRect(),c=this.camera;
+    if(!b.width||!b.height||x<b.left||x>b.left+b.width||y<b.top||y>b.top+b.height)return null;
+    const pixels=this.points.map(p=>this.project(p));
+    const scale=this.points.map(p=>2*c.z.reduce((d,z,i)=>d+z*(c.eye[i]-p[i]),0)/(b.height*c.f));
+    if(!scale.every(s=>Number.isFinite(s)&&s>0))return null;
+    // Use the visible size of the housings, with a small minimum for touch.
+    // First prefer the nearest pivot. In between pivots the rigid link
+    // belongs to the joint at its proximal end.
+    let best=Infinity,index=-1;
+    const test=(i,distance,radius)=>{
+      if(distance<best&&distance<=Math.max(10,radius/scale[i])){
+        best=distance;index=i;
+      }
+    };
+    pixels.forEach(([u,v],i)=>test(i,Math.hypot(x-u,y-v),i===7?.025:.020));
+    if(index<0){
+      const segment=(i,[u,v],[s,t],r)=>{
+        const dx=s-u,dy=t-v;
+        const f=Math.max(0,Math.min(1,((x-u)*dx+(y-v)*dy)/(dx*dx+dy*dy||1)));
+        test(i,Math.hypot(x-u-f*dx,y-v-f*dy),r);
+      };
+      for(let i=0;i<6;i++)segment(i,pixels[i],pixels[i+1],.028);
+      // J7 rotates the wrist housing. The palm and both moving pads steer
+      // the tool, including when the jaws are wide apart.
+      const wrist=ArmView.gemPose(this.q,this.geometry).frames[6];
+      const onHand=p=>this.project(ArmView.point(wrist,p));
+      const palm=onHand([0,0,-.040]);
+      segment(6,pixels[6],palm,.024);
+      segment(7,palm,pixels[7],.022);
+      for(const side of [-1,1]){
+        const offset=side*(this.q[7]/2+.005);
+        const pad=this.geometry.tool_offset.slice();pad[1]+=offset;
+        segment(7,onHand([0,offset,-.0686]),onHand(pad),.014);
+      }
+    }
+    if(index<0)return null;
+    if(index===7)return {kind:'tool',plane:{x:c.x.slice(),y:c.y.slice()},metresPerPixel:scale[7]};
+
+    // Project a small positive rotation to find its on-screen direction.
+    // For a twist joint the next pivot can lie on the rotation axis, so
+    // follow the first downstream point with a visible arc. Positive screen
+    // y is up. A nearly end-on roll with no visible arc uses right = plus.
+    const next=this.q.slice(),step=.001;
+    next[index]+=step;
+    const rotated=ArmView.gemPose(next,this.geometry).points;
+    let axis={x:1,y:0},radiansPerPixel=.004;
+    for(let i=index+1;i<8;i++){
+      const [u,v]=this.project(rotated[i]);
+      const dx=(u-pixels[i][0])/step,dy=(pixels[i][1]-v)/step;
+      const arc=Math.hypot(dx,dy);
+      // Compare the projected lever arm in metres so resizing the browser
+      // does not change which point determines the drag direction.
+      if(arc*scale[i]<.014)continue;
+      axis={x:dx/arc,y:dy/arc};
+      radiansPerPixel=Math.min(.006,1/arc);
+      break;
+    }
+    return {kind:'joint',index,axis,radiansPerPixel};
+  }
   pick(x,y){
     if(!this.points)return null;
     const projected=this.points.map(p=>this.project(p));
@@ -431,6 +495,10 @@ window.ArmView = class ArmView {
     const pose=this.gem?ArmView.gemPose(this.q,this.geometry):null;
     let center=this.gem?(this.trayView?[.188,.14,.025]:[.14,.08,.215]):[.2,0,.38],upVector=[0,0,1];
     let d=this.distance*(this.gem?Math.max(1,.9*height/width):1);
+    if(this.manual&&this.gem){
+      // Leave room above the shoulder for the elbow and its drag handle.
+      center=[.12,.04,.285];d*=1.16;
+    }
     const physicalF=1/Math.tan(.55/2);
     if(this.physical){
       // The fifth origin marks the end of the fourth link. Include the stand

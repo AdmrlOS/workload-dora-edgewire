@@ -1,16 +1,16 @@
 # GEM arm demo with Dora and EdgeWire
 
-Use the [GEM follower](https://joeclinton.me/gem/) and [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) over EdgeWire. The staging Orin opens directly into physical control. The two USB views are interactive. The 3D view displays the measured pose and accepts no input. A separate offline simulator supports the packing and ball examples.
+Use the [GEM follower](https://joeclinton.me/gem/) and [PincOpen gripper](https://pollen-robotics.github.io/PincOpen/) over EdgeWire. The staging Orin opens directly into physical control. Drag either USB view or the measured 3D arm to steer the physical arm. The model follows encoder feedback. A separate offline simulator supports the packing and ball examples.
 
 ## Teleoperate the Orin
 
 1. Have an operator at the bench check the arm, cabling, clearance and power cutoff. Open the [staging dashboard](#open-the-staging-orin-nano-dashboard). On the configured Orin, your signed-in Admiral session gives access without a second motor password. Only one viewer can drive at a time.
 2. Check the USB scene and PincOpen wrist views. Opening the app sends no motor commands. The first deliberate camera drag or held movement control engages at the measured position. The 3D view waits for all seven encoder angles and the jaw gap, then hides again whenever feedback expires.
-3. Drag either live USB view to steer the gripper in that camera's plane. Check directions in **Fine** sensitivity with an observer before a demo. The controller estimates camera mounting angles and takes short steps from the measured pose. It cannot detect obstacles or infer depth from an image.
+3. In the 3D view, drag the gripper to steer in the screen plane or drag a joint along the indicated axis to rotate it. A click or a drag starting on the background does nothing. Drag either live USB view to steer the gripper in that camera's plane. Check directions in **Fine** sensitivity with an observer before a demo. The controller estimates camera mounting angles and takes short steps from the measured pose. It cannot detect obstacles or infer depth from an image.
 4. Hold **− / +** for a single joint or the gripper. W/A/S/D steer, Q/E lower or raise, F/R close or open. Release to brake and hold. **Stop & hold** or Escape interrupts physical motion with torque on. The [power controls](#stop-park-or-release-torque) let the operator park or release torque separately.
 5. With the arm holding still, open **VLA preview** to review one real USB pair and the measured pose. Confirm to run ACT or X-VLA on the Jetson. The prediction stays separate from the arm projection and cannot issue motor commands.
 
-Manual targets expire within 250 ms without new commands. Losing focus, ownership, a required camera or fresh feedback ends the gesture. Reloading never resumes it. The managed controller rejects simulator targets, mirroring, task execution and replay. Older clients must update before driving. Policy files stay on the persistent volume. The managed workload skips the simulator's Qwen, Whisper and Kokoro services to leave RAM for control and vision.
+The 100 Hz motor loop blends each new manual target over 160 ms. Repeated packets do not restart the blend. A single-axis jog preserves the holding commands for the other motors. Release, Stop and loss of control discard pending motion and start braking. Manual targets expire within 250 ms without new commands. Losing focus, ownership, a required camera or fresh feedback ends the gesture. Reloading never resumes it. The managed controller rejects simulator targets, mirroring, task execution and replay. Refresh the dashboard after a client upgrade. Policy files stay on the persistent volume. The managed workload skips the simulator's Qwen, Whisper and Kokoro services to leave RAM for control and vision.
 
 **Motor controller idle** is expected before the first gesture. The Orin sends motor status and encoder readings in one datagram, separately from the larger dashboard snapshot. If **Waiting for encoders** appears, the last measured pose has expired. Check the arm locally before resuming. A fresh position can still be displayed while the control session reconnects. Always check the control status before moving.
 
@@ -113,7 +113,7 @@ make simulate
 
 ## Two camera views
 
-On the staging Orin, **PincOpen wrist** uses the USB DECXIN1 module and **Scene camera** uses the EMEET SmartCam C950. Each camera has its own on-demand V4L2 MJPEG capture and a dedicated reliable connection to the existing EdgeWire `arm` service. All viewers share each capture. Expired images disappear while the viewer retries. Manual control requires the live scene feed. A wrist drag also requires the live wrist feed.
+On the staging Orin, **PincOpen wrist** uses the USB DECXIN1 module and **Scene camera** uses the EMEET SmartCam C950. Each camera has its own on-demand V4L2 MJPEG capture and a dedicated reliable connection to the existing EdgeWire `arm` service. Two local viewers signed into the same gateway share each camera connection. Expired images disappear while the viewer retries. Manual control requires the live scene feed. A wrist drag also requires the live wrist feed.
 
 Automatic discovery uses unique `/dev/v4l/by-id/*-video-index0` links for the C950 and DECXIN1 or OV5693. Set `GEM_SCENE_CAMERA` and `GEM_WRIST_CAMERA` independently to `auto`, `off` or a stable capture path. They must resolve to different devices. Check device mappings and the video group if no images appear. Capture expects 64-bit Linux and single-plane MJPEG.
 

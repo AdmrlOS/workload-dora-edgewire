@@ -69,24 +69,46 @@ async function exercise(page, url) {
     assert.equal(await page.locator('#jog-axes button:visible').count(),16);
     assert.ok(await page.locator('#manual-stop').isVisible());
   }
-  async function modelIsReadOnly() {
+  async function pickProjection(index) {
+    const point = await page.locator('#arm').evaluate((canvas,index)=>{
+      const [x,y] = view.project(view.points[index]);
+      return {x,y,visible:document.elementFromPoint(x,y)===canvas,hit:view.manualPick(x,y)};
+    },index);
+    assert.ok(point.visible, 'Measured pivot '+index+' is not reachable');
+    assert.equal(point.hit?.kind,index===7?'tool':'joint');
+    if (index!==7) assert.equal(point.hit.index,index);
+    return point;
+  }
+  async function ignoreAccidentalDrags() {
     const surface = page.locator('#arm');
     await surface.waitFor();
     await surface.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
-    const box = await surface.boundingBox();
-    const x = box.x+box.width/2, y = box.y+box.height/2;
+    const tip = await pickProjection(7), elbow = await pickProjection(3);
+    const blank = await surface.evaluate(canvas=>{
+      const box = canvas.getBoundingClientRect();
+      for (const x of [box.left+25,box.right-25]) {
+        for (const y of [box.top+box.height/2,box.bottom-30,box.top+40]) {
+          if (document.elementFromPoint(x,y)===canvas && !view.manualPick(x,y)) return {x,y};
+        }
+      }
+    });
+    assert.ok(blank, 'An empty region on the canvas is required');
     const before = await mirror(), requests = actions.length, packets = sent.length;
-    const orbit = await page.evaluate(()=>[view.yaw,view.pitch,view.distance]);
-    await page.mouse.move(x,y);
+    // Crossing a link after pressing in empty space must not capture it.
+    await page.mouse.move(blank.x,blank.y);
     await page.mouse.down();
-    await page.mouse.move(x+72,y-32,{steps:6});
-    await delay(250);
+    await page.mouse.move(tip.x,tip.y,{steps:8});
     await page.mouse.up();
-    assert.ok(!actions.slice(requests).includes('manual'), 'Dragging the model engaged the motors');
-    assert.ok(!sent.slice(packets).some(f=>f.enabled), 'Dragging the model sent movement');
-    assert.deepEqual(await page.evaluate(()=>[view.yaw,view.pitch,view.distance]),orbit);
+    await page.mouse.click(tip.x,tip.y);
+    await page.mouse.move(elbow.x,elbow.y);
+    await page.mouse.down();
+    await page.mouse.move(elbow.x+2,elbow.y-1);
+    await page.mouse.up();
+    await delay(250);
+    assert.ok(!actions.slice(requests).includes('manual'), 'An accidental drag engaged the motors');
+    assert.ok(!sent.slice(packets).some(f=>f.type==='target'), 'An accidental drag sent a target');
     const angles = await page.evaluate(()=>view.q.slice(0,7).map(q=>q*180/Math.PI));
-    assert.ok(distance(before.state.actual,angles)<.1,'Dragging the model edited the displayed pose');
+    assert.ok(distance(before.state.actual,angles)<.1,'A click edited the displayed pose');
     assert.ok(distance(before.state.actual,(await mirror()).state.actual)<.1);
   }
   async function confirmPowerAction(button, action) {
@@ -192,11 +214,18 @@ async function exercise(page, url) {
     assert.ok(!sent.some(f=>f.enabled) && !actions.includes('manual') && !actions.includes('mirror'));
     console.log('Cold park, verified release and motion-free acknowledgement passed.');
 
-    async function move(selector, dx=0, dy=0, stop=false) {
+    async function move(selector, dx=0, dy=0, stop=false, pivot=null) {
       const surface = page.locator(selector);
       await surface.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
       const box = await surface.boundingBox();
-      const x = box.x+box.width/2, y = box.y+box.height/2;
+      const projection = pivot!==null;
+      const {x,y,hit} = projection ? await pickProjection(pivot) :
+        {x:box.x+box.width/2,y:box.y+box.height/2};
+      if (hit?.kind==='joint') {
+        // manualPick's positive y points up. Pointer coordinates increase down.
+        dx=36*hit.axis.x;
+        dy=-36*hit.axis.y;
+      }
       await page.mouse.move(x,y);
       const started = armResponse('manual');
       await page.mouse.down();
@@ -204,17 +233,36 @@ async function exercise(page, url) {
       const accepted = await started;
       const response = await accepted.json();
       assert.ok(response.ok, selector+' refused: '+response.error);
-      assert.equal(!!accepted.request().postDataJSON().wrist, selector==='#wrist-frame');
+      const request = accepted.request().postDataJSON();
+      assert.equal(!!request.wrist, selector==='#wrist-frame');
+      if (projection) {
+        assert.equal(request.source,'projection');
+        assert.equal(request.axis,pivot===7?undefined:pivot);
+      }
       const before = response.state.actual;
       if (dx||dy) await page.mouse.move(x+dx,y+dy,{steps:5});
-      await page.waitForFunction(initial=>{
+      await page.waitForFunction(({initial,gesture,projection})=>{
         const m = current.gem.arm.mirror;
-        return m.gesture && m.state.phase==='manual' &&
-          m.state.actual.some((a,i)=>Math.abs(a-initial[i])>.35);
-      }, before);
+        return m.gesture===gesture && m.state.phase==='manual' &&
+          m.state.sampled_ms>initial.sampled_ms &&
+          m.state.actual.some((a,i)=>Math.abs(a-initial.actual[i])>.35) &&
+          (!projection || (view.q && m.state.actual.every((a,i)=>Math.abs(a-view.q[i]*180/Math.PI)<.1)
+            && Math.abs(m.state.gap_mm-view.q[7]*1000)<.2));
+      }, {initial:response.state,gesture:request.gesture,projection});
       const moved = await mirror();
       assert.ok(distance(moved.state.actual,before)>.35, selector+' failed to move the demo motors');
+      assert.equal(moved.gesture,request.gesture);
       assert.ok(sent.some(f=>f.enabled && f.manual===moved.gesture), selector+' sent no tagged targets');
+      if (hit?.kind==='joint') {
+        assert.ok(moved.state.actual[pivot]>before[pivot]+.35,'Elbow moved in the wrong direction');
+        assert.ok(before.every((a,i)=>i===pivot || Math.abs(a-moved.state.actual[i])<.1),
+          'An elbow drag moved another joint');
+      } else if (hit?.kind==='tool') {
+        const [u,v] = await page.evaluate(()=>view.project(view.points[7]));
+        assert.ok((u-x)*dx+(v-y)*dy>0,'Measured gripper moved against the drag');
+      }
+      if (projection) assert.ok(Math.abs(moved.state.gap_mm-response.state.gap_mm)<.2,
+        'Dragging the projection changed the grip');
 
       // Stop through the keyboard while the drag still owns pointer capture.
       const release = sent.length;
@@ -239,12 +287,14 @@ async function exercise(page, url) {
       assert.ok(distance(held.state.actual, after.state.actual)<.1, selector+' kept moving after release');
       const model = await page.evaluate(()=>view.q.slice(0,7).map(q=>q*180/Math.PI));
       assert.ok(distance(after.state.actual, model)<.5, selector+' model does not match motor feedback');
-      console.log(selector, stop?'stop':'release', after.state.actual);
+      console.log(hit?.kind||selector, stop?'stop':'release', after.state.actual);
     }
 
     await move('#wrist-frame',-38,-16);
     assert.match(await page.locator('#pose-source').textContent(), /measured|encoder/i);
-    await modelIsReadOnly();
+    await ignoreAccidentalDrags();
+    await move('#arm',0,0,false,3);
+    await move('#arm',30,-18,false,7);
     await page.evaluate(()=>window.scrollTo(0,0));
     await screenshot('-measured');
     await move('#head-frame',36,15);
@@ -282,7 +332,7 @@ async function exercise(page, url) {
       'Every target including release must belong to a manual gesture');
     assert.ok(!actions.includes('mirror') && !sent.some(f=>f.reset_scene || f.block_action));
     assert.deepEqual(errors,[]);
-    console.log('Read-only model, camera steering, jogs, gripper, policies, stop and reconnect passed.');
+    console.log('Projection drags, camera steering, jogs, gripper, policies, stop and reconnect passed.');
   } catch (e) {
     console.error({errors,actions,mirror:await mirror(),status:await page.locator('#manual-status').textContent()});
     await screenshot('-error');

@@ -161,6 +161,26 @@ class ManualTests(unittest.IsolatedAsyncioTestCase):
         self.arm._start_worker.assert_not_awaited()
         self.link.tell.assert_not_called()
 
+    async def test_projection_requires_existing_hold_and_uses_the_scene_interlock(self):
+        self.link.process = None
+        self.arm._start_worker = AsyncMock()
+        with self.assertRaisesRegex(ValueError, 'holding'):
+            await self.begin(source='projection')
+        self.arm._start_worker.assert_not_awaited()
+        self.link.process = Mock()
+        for axis in (-1, 7, False, 3.5, '4'):
+            with self.assertRaisesRegex(ValueError, 'axis'):
+                await self.begin(source='projection', axis=axis)
+        self.skill.scene.live.return_value = False
+        with self.assertRaisesRegex(ValueError, 'scene'):
+            await self.begin(source='projection')
+        self.skill.scene.live.return_value = True
+        await self.begin(source='projection', axis=3)
+        self.assertEqual(self.link.tell.call_args.kwargs['axis'], 3)
+        self.skill.scene.live.return_value = False
+        self.arm._manual_feed()
+        self.link.tell.assert_called_with(do='hold')
+
     async def test_a_fast_second_gesture_can_start_after_release_but_old_packets_cannot(self):
         await self.begin()
         self.target()

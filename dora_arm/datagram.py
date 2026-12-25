@@ -191,10 +191,18 @@ class DatagramService(asyncio.DatagramProtocol):
         # Oversized realtime messages are dropped, never split into a queued stream.
 
     async def publish_states(self):
+        extra = False
         while True:
             self.expire()
-            for address, peer in list(self.peers.items()): self.send(peer['session'].state(), address)
-            await asyncio.sleep(0.1)
+            # Send active motor viewers the worker's 20 Hz encoder reports.
+            # Legacy clients and the idle dashboard retain their 10 Hz rate.
+            arm = self.store.gem.get('arm') or {}
+            active = arm.get('admiral') and (arm.get('mirror') or {}).get('running')
+            for address, peer in list(self.peers.items()):
+                if not extra or active and peer.get('arm_feedback'):
+                    self.send(peer['session'].state(), address)
+            extra = not extra
+            await asyncio.sleep(.05)
 
     async def publish_feedback(self, signal):
         while True:

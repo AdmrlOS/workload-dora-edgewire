@@ -107,6 +107,8 @@ type gateway struct {
 	gemDial func(context.Context, string) (link, error)
 	gemBusy atomic.Bool
 
+	cameraMu     sync.Mutex
+	cameras      map[string]*cameraRelay
 	sceneViewers atomic.Int32
 	wristViewers atomic.Int32
 	motorSession atomic.Pointer[gemSession]

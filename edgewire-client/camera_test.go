@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -181,5 +182,133 @@ func TestCameraSignOutInterruptsStalledFeed(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Camera still open after sign-out")
+	}
+}
+
+type cameraSink struct {
+	*httptest.ResponseRecorder
+	frames chan string
+}
+
+func (w cameraSink) Write(buf []byte) (int, error) {
+	w.frames <- string(buf)
+	return len(buf), nil
+}
+
+func TestCameraViewersShareOneAuthenticatedFeed(t *testing.T) {
+	for _, finish := range []string{"last viewer", "sign out"} {
+		t.Run(finish, func(t *testing.T) {
+			g := gemGateway(t)
+			released := g.auth.cli + ".released"
+			var dials atomic.Int32
+			client, server := net.Pipe()
+			defer server.Close()
+			closed := make(chan struct{})
+			g.gemDial = func(ctx context.Context, token string) (link, error) {
+				if dials.Add(1) != 1 || token != "admrl_ew_test-secret" {
+					return nil, errors.New("unexpected camera dial")
+				}
+				context.AfterFunc(ctx, func() { close(closed) })
+				return verifiedFoxgloveLink{client}, nil
+			}
+			open := func() (chan string, context.CancelFunc, chan struct{}) {
+				ctx, cancel := context.WithCancel(context.Background())
+				t.Cleanup(cancel)
+				w := cameraSink{httptest.NewRecorder(), make(chan string, 8)}
+				done := make(chan struct{})
+				go func() { defer close(done); g.camera(w, cameraRequest().WithContext(ctx)) }()
+				return w.frames, cancel, done
+			}
+			frame := func(name string) string {
+				return fmt.Sprintf("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 5\r\n\r\n\xff\xd8%s\xff\xd9\r\n", name)
+			}
+			expect := func(frames chan string, name string) {
+				t.Helper()
+				select {
+				case got := <-frames:
+					if got != frame(name) {
+						t.Fatalf("stale or partial frame: %q", got)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("frame not delivered")
+				}
+			}
+			wait := func(done chan struct{}) {
+				t.Helper()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("camera stream did not close")
+				}
+			}
+			first, cancelFirst, firstDone := open()
+			server.SetDeadline(time.Now().Add(4 * time.Second))
+			if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+				t.Fatal(err)
+			}
+			io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n"+frame("A"))
+			expect(first, "A")
+			second, cancelSecond, secondDone := open()
+			awaitAuth(t, func() bool {
+				g.cameraMu.Lock()
+				defer g.cameraMu.Unlock()
+				f := g.cameras[sceneCameraPath]
+				return f != nil && len(f.viewers) == 2
+			})
+			if gemCall(g, cameraRequest()).Code != 429 {
+				t.Fatal("third viewer accepted")
+			}
+			io.WriteString(server, frame("B"))
+			expect(first, "B")
+			expect(second, "B")
+			if finish == "last viewer" {
+				cancelFirst()
+				wait(firstDone)
+				io.WriteString(server, frame("C"))
+				expect(second, "C")
+				cancelSecond()
+			} else {
+				g.auth.signOut(context.Background())
+			}
+			wait(firstDone)
+			wait(secondDone)
+			wait(closed)
+			if dials.Load() != 1 || g.sceneViewers.Load() != 0 {
+				t.Fatal("unexpected upstream or viewer count")
+			}
+			awaitAuth(t, func() bool {
+				data, err := os.ReadFile(released)
+				return err == nil && string(data) == "released\n"
+			})
+		})
+	}
+}
+
+func TestCameraFrameBounds(t *testing.T) {
+	const prefix = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+	for _, part := range []string{"-1", "0", "2097153", "1" + strings.Repeat("0", 300), "9\r\n\r\nshort", "4\r\n\r\n1234xx"} {
+		frame, err := readCameraFrame(bufio.NewReaderSize(strings.NewReader(prefix+part+"\r\n\r\n"), 256))
+		if err == nil || frame.data != nil {
+			t.Fatal("accepted malformed or partial frame", part)
+		}
+	}
+}
+
+func TestCameraOnlyDeliversNewestUnexpiredFrame(t *testing.T) {
+	g := &gateway{}
+	now := time.Now()
+	frames := make(chan cameraFrame, 1)
+	feed := &cameraRelay{ctx: context.Background(), viewers: map[chan cameraFrame]time.Time{frames: now.Add(-time.Second)}}
+	expires := now.Add(time.Minute)
+	g.publishCameraFrame(feed, cameraFrame{data: []byte("old"), received: now.Add(-cameraFrameLifetime)}, expires)
+	g.publishCameraFrame(feed, cameraFrame{data: []byte("expired grant"), received: now}, now.Add(-time.Second))
+	if len(frames) != 0 {
+		t.Fatal("queued an expired image")
+	}
+	for _, data := range []string{"first", "second", "latest"} {
+		g.publishCameraFrame(feed, cameraFrame{data: []byte(data), received: now}, expires)
+	}
+	if len(frames) != 1 || string((<-frames).data) != "latest" {
+		t.Fatal("slow viewer retained old images")
 	}
 }

@@ -1,6 +1,6 @@
 'use strict';
-// The live view always uses encoders. A press authorises one short-lived
-// gesture. The projection is never a source of motor targets.
+// Only encoders can change the drawing. Dragging a measured link requests a
+// bounded motor gesture using the same interlocks as camera and jog inputs.
 (() => {
   const rad=Math.PI/180, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const sub=(a,b)=>a.map((x,i)=>x-b[i]);
@@ -131,6 +131,7 @@
     if(!a.demo&&(!a.can.present||!a.sts.present))return 'Check both motor adapters';
     if(!a.demo&&!feeds.head.sceneLive())return 'Waiting for scene camera';
     if(source==='wrist'&&!feeds.wrist.sceneLive())return 'Waiting for wrist camera';
+    if(source==='projection'&&(!a.mirror.running||!validPose()))return 'Waiting for encoders';
     if(copyActive()||a.mirror.state?.phase==='parking')return 'Press Stop & hold before manual control';
     if(a.mirror.running&&!validPose()&&!gesture?.starting)return 'Waiting for encoders';
     if(time()-lastStop<250)return 'Stopping';
@@ -162,6 +163,7 @@
     }
     if(g.element?.hasPointerCapture?.(g.pointer))g.element.releasePointerCapture(g.pointer);
     g.element?.classList.remove('pressed');
+    if(g.hit)hover=null;
     render();
   }
   function begin(source,extra={}){
@@ -182,7 +184,8 @@
     if(why||g.viewer!==window.motorAccess(arm())||warming){end(why||'Connecting · drag again');return;}
     g.requested=g.starting=true;
     try{
-      const result=await request(g.viewer,'manual',{gesture:g.id,source:g.source,wrist:g.source==='wrist'});
+      const axis=g.joint??(['open','close'].includes(g.action)?7:undefined);
+      const result=await request(g.viewer,'manual',{gesture:g.id,source:g.source,wrist:g.source==='wrist',axis});
       if(gesture!==g)return;
       const q=measured(result.state);
       if(!q||g.viewer!==window.motorAccess(arm())||!Number.isSafeInteger(result.state.sampled_ms))
@@ -193,7 +196,7 @@
       g.q=q;
       g.started=time();g.starting=false;
       g.tip=ArmView.gemPose(q,current.arm.geometry).points[7];
-      if(!g.action&&g.joint==null)g.plane=cameraPlane(g.source,q,current.arm.geometry);
+      if(!g.action&&g.joint==null)g.plane=g.hit?.plane??cameraPlane(g.source,q,current.arm.geometry);
       probeAt=time();
       tick();
     }catch(error){
@@ -205,7 +208,11 @@
     let next=g.q.slice();
     if(g.joint!=null){
       const i=g.joint;
-      next[i]=q[i]+g.sign*(i===7?.005:2*rad)*s;
+      if(g.hit){
+        const {axis,radiansPerPixel}=g.hit;
+        const offset=(g.dx*axis.x+g.dy*axis.y)*radiansPerPixel*s;
+        next[i]=clamp(g.q[i]+offset,q[i]-2*rad*s,q[i]+2*rad*s);
+      }else next[i]=q[i]+g.sign*(i===7?.005:2*rad)*s;
     }else if(g.action==='close'||g.action==='open'){
       next[7]=q[7]+(g.action==='open'?1:-1)*.005*s;
     }else{
@@ -215,7 +222,8 @@
         delta=directions[g.action].map(x=>x*.009*s);
       }else{
         const {x,y}=g.plane;
-        const wanted=g.tip.map((v,i)=>v+s*.00055*(x[i]*g.dx+y[i]*g.dy));
+        const gain=g.hit?.metresPerPixel??.00055;
+        const wanted=g.tip.map((v,i)=>v+s*gain*(x[i]*g.dx+y[i]*g.dy));
         delta=sub(wanted,ArmView.gemPose(q,geom).points[7]);
       }
       next=translate(q,geom,delta);
@@ -259,11 +267,26 @@
     g.dx=dx;g.dy=dy;
     if(Math.hypot(dx,dy)>=5)start(g);
   }
+  let hover=null;
+  function pick(e){
+    return live&&projection()&&view?.manualPick?.(e.clientX,e.clientY)||null;
+  }
+  function describe(hit){
+    if(!hit)return '';
+    if(hit.kind==='tool')return 'Gripper · drag to steer';
+    const a=hit.axis,angle=Math.round(Math.atan2(a.y,a.x)*4/Math.PI);
+    return 'J'+(hit.index+1)+' · '+names[hit.index]+' '+['↔','⤢','↕','⤡'][(angle+4)%4];
+  }
   function bind(element,source,options={}){
     element.addEventListener('pointerdown',e=>{
       if(!live||e.button!==0||e.isPrimary===false||e.altKey)return;
-      if(source!=='button'&&(!feeds[source].sceneLive()||e.target!==feeds[source].scene))return;
-      if(!begin(source,{...options,element,pointer:e.pointerId,x:e.clientX,y:e.clientY}))return;
+      let input=options;
+      if(source==='projection'){
+        const hit=pick(e);
+        if(!hit||e.ctrlKey||e.metaKey||e.shiftKey)return;
+        input={hit,joint:hit.index};
+      }else if(source!=='button'&&(!feeds[source].sceneLive()||e.target!==feeds[source].scene))return;
+      if(!begin(source,{...input,element,pointer:e.pointerId,x:e.clientX,y:e.clientY}))return;
       e.preventDefault();
       element.setPointerCapture(e.pointerId);
       if(options.action){element.classList.add('pressed');start(gesture);}
@@ -284,6 +307,17 @@
     });
     element.addEventListener('blur',()=>{if(gesture?.element===element)end();});
   }
+  const surface=$('arm');
+  bind(surface,'projection');
+  surface.addEventListener('pointermove',e=>{
+    if(!live||gesture||e.buttons)return;
+    hover=pick(e);
+    surface.classList.toggle('over-link',!!hover);
+    if(projection())set('pose-hint',describe(hover));
+  });
+  surface.addEventListener('pointerleave',()=>{
+    hover=null;surface.classList.remove('over-link');
+  });
   for(const source of ['head','wrist'])bind($(source+'-frame'),source);
   for(const action of ['up','down','close','open'])bind($('jog-'+action),'button',{action});
   for(const [joint,label] of names.entries()){
@@ -345,7 +379,7 @@
       const canvas=$('arm');
       if(live){
         canvas.removeAttribute('tabindex');
-        canvas.setAttribute('aria-label','Measured arm pose, read only');
+        canvas.setAttribute('aria-label','Live arm. Drag a joint or gripper to move the physical arm. Joint buttons also control each axis.');
       }else{
         canvas.tabIndex=0;
         canvas.setAttribute('aria-label','Simulated arm. Select a joint or tool and drag to command it.');
@@ -383,6 +417,7 @@
   const projection=()=>session&&!document.hidden&&mirror()?.running&&time()-received<450?validPose():null;
   let painting=false;
   function hidePose(){
+    hover=null;
     view.q=view.lastScene=null;
     $('arm').style.visibility='hidden';
   }
@@ -436,7 +471,7 @@
     $('arm-hud').classList.toggle('waiting',!q);
     set('pose-source',q?'MEASURED POSE':stale?outage:off?'Torque off':locked?'Check torque':
       m?.running?'Waiting for encoders':m?.parked?'Parked':'Motor controller idle');
-    set('pose-hint',q?'':!m?.manual?'Check the recorded joint profile on the device.':
+    set('pose-hint',q?describe(gesture?.hit||hover):!m?.manual?'Check the recorded joint profile on the device.':
       stale?'Waiting for fresh measurements. Any interrupted movement needs a new gesture.':
       locked||m?.parked?'No live pose available':m?.running?'Movement is paused until fresh readings arrive.':
       'The first camera drag or jog engages the motors and starts the live view.');
