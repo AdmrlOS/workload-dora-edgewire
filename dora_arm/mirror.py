@@ -29,8 +29,8 @@ STALE = .25          # s without a simulated pose before the arm stops and waits
 SLOW = .5            # Speed factor while joining the simulator or parking.
 MANUAL_DEGREES = 5.  # Maximum lead from the latest encoder when a packet arrives.
 MANUAL_GAP = .006    # Same limit for the jaws, in metres.
-# Four 40 ms browser command intervals bridge a 100 ms encoder update,
-# packet alignment and a little jitter without predicting further travel.
+# Bridge a 100 ms encoder update, packet alignment and a little jitter
+# without predicting further travel. The viewer may repeat goals at 50 Hz.
 MANUAL_RAMP = .16
 # deg between command and encoder, and consecutive samples of it, some 30 ms apart.
 ERROR, ERROR_TICKS = (14, 14, 14, 14, 10, 10, 10), (36, 12, 12, 12, 6, 6, 6)

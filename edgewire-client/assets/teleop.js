@@ -3,6 +3,17 @@
 // bounded motor gesture using the same interlocks as camera and jog inputs.
 (() => {
   const rad=Math.PI/180, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  // The model's travel is wider than the calibrated manual profile.
+  // Keep this in sync with body.LIMITS (checked in test_teleop.cjs).
+  // The Orin independently enforces the physical limits.
+  const travelDegrees=[[-5,150],[-90,27],[-90,90],[-85,115],[-90,90],[-50,75],[-60,60]];
+  function atLimit(q){
+    for(const [i,[low,high]] of travelDegrees.entries()){
+      if(q[i]<=(low+.1)*rad)return 'J'+(i+1)+' at lower limit';
+      if(q[i]>=(high-.1)*rad)return 'J'+(i+1)+' at upper limit';
+    }
+    return '';
+  }
   const sub=(a,b)=>a.map((x,i)=>x-b[i]);
   const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
   const cross=([x,y,z],[u,v,w])=>[y*w-z*v,z*u-x*w,x*v-y*u];
@@ -22,12 +33,12 @@
   // Damped least-squares translation of the measured tip. Stay on the
   // current elbow/twist branch, including when nearly straight. The worker
   // independently enforces bench travel, braking clearance and pace.
-  function translate(q,geometry,delta){
+  function translate(q,geometry,delta,reach=.013){
     const {frames,points}=ArmView.gemPose(q,geometry),tip=points[7];
     const columns=frames.map((m,i)=>cross(ArmView.point(m,geometry.axes[i],0),sub(tip,points[i])));
     const rows=[0,1,2].map(i=>[0,1,2].map(j=>columns.reduce((v,c)=>v+c[i]*c[j],i===j?.0036:0)));
     const [a,b,c]=rows,bc=cross(b,c),det=dot(a,bc);
-    const gain=Math.max(1,Math.hypot(...delta)/.013);
+    const gain=Math.max(1,Math.hypot(...delta)/reach);
     const weight=[bc,cross(c,a),cross(a,b)].map(v=>dot(v,delta)/(gain*det));
     const dq=columns.map(v=>dot(v,weight)),scale=Math.max(1,...dq.map(v=>Math.abs(v)/(.075)));
     return [...dq.map((v,i)=>q[i]+v/scale),q[7]];
@@ -37,8 +48,74 @@
        !Number.isFinite(state.gap_mm)||state.gap_mm<0||state.gap_mm>60)return null;
     return [...state.actual.map(v=>v*rad),state.gap_mm/1000];
   }
+  // Only the part of a drag within reach of the latest measurement is
+  // retained. A fast swipe cannot queue a long trip. After saturation,
+  // pulling back starts from the measured pose instead of unwinding it.
+  function drag(g,origin,actual,step,reach,perPixel){
+    const prior=g.goal??origin;
+    const ahead=sub(prior,actual),travel=Math.hypot(...step);
+    // A turn or a subpixel wobble must not cancel the whole lead.
+    // Count deliberate pullback across packets, even on high-rate mice.
+    if(g.limited&&travel){
+      g.pullback=dot(ahead,step)<-.5*Math.hypot(...ahead)*travel?
+        step.map((v,i)=>v+(g.pullback?.[i]??0)):null;
+    }
+    const reverse=g.pullback&&Math.hypot(...g.pullback)>=3*perPixel;
+    const wanted=reverse?actual.map((v,i)=>v+g.pullback[i]):prior.map((v,i)=>v+step[i]);
+    if(reverse){g.limited=false;g.pullback=null;}
+    const error=sub(wanted,actual),distance=Math.hypot(...error);
+    if(distance>reach){
+      g.limited=true;
+      g.goal=actual.map((v,i)=>v+error[i]*reach/distance);
+    }else{
+      if(distance<reach*.5){g.limited=false;g.pullback=null;}
+      g.goal=wanted;
+    }
+    return g.goal;
+  }
+  function target(g,q,arm){
+    const geom=arm.geometry,s=g.sensitivity;
+    // Normal uses the worker's existing five-degree lead. Fine retains
+    // the original one-degree lead and half-scale pixel mapping.
+    const jointStep=(s===1?5:1)*rad,reach=s===1 ? .035 : .013;
+    const dx=g.dx-(g.usedX??0),dy=g.dy-(g.usedY??0);
+    g.usedX=g.dx;g.usedY=g.dy;
+    let next=g.q.slice();
+    if(g.joint!=null){
+      const i=g.joint;
+      if(g.hit){
+        const {axis,radiansPerPixel}=g.hit;
+        const gain=radiansPerPixel*s,step=(dx*axis.x+dy*axis.y)*gain;
+        next[i]=drag(g,[g.q[i]],[q[i]],[step],jointStep,gain)[0];
+      }else next[i]=q[i]+g.sign*(i===7?.005*s:jointStep);
+    }else if(g.action==='close'||g.action==='open'){
+      next[7]=q[7]+(g.action==='open'?1:-1)*.005*s;
+    }else{
+      let delta;
+      if(g.action){
+        const directions={up:[0,0,1],down:[0,0,-1],left:[0,-1,0],right:[0,1,0],forward:[1,0,0],back:[-1,0,0]};
+        delta=directions[g.action].map(x=>x*(s===1 ? .030 : .0045));
+      }else{
+        const {x,y}=g.plane;
+        const gain=(g.hit?.metresPerPixel??.00055)*s;
+        const step=x.map((v,i)=>gain*(v*dx+y[i]*dy));
+        const tip=ArmView.gemPose(q,geom).points[7];
+        delta=sub(drag(g,g.tip,tip,step,reach,gain),tip);
+      }
+      next=translate(q,geom,delta,reach);
+      next[7]=g.q[7];
+    }
+    const bounded=next.map((v,i)=>{
+      const joint=arm.joints[i],limits=travelDegrees[i];
+      if(limits)v=clamp(v,limits[0]*rad,limits[1]*rad);
+      return clamp(v,joint.lower,joint.upper);
+    });
+    // Discard excess at a travel limit too.
+    if(g.joint!=null&&g.hit)g.goal[0]=bounded[g.joint];
+    return bounded;
+  }
   if(typeof module!=='undefined'&&module.exports){
-    module.exports={cameraPlane,translate,measured};return;
+    module.exports={cameraPlane,translate,measured,target,travelDegrees,atLimit};return;
   }
   const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
   const arm=()=>current?.gem?.arm;
@@ -171,7 +248,7 @@
     const why=blocked(source);
     if(why){problem=why;render();return false;}
     problem='';
-    gesture={id:id(),source,session,boot,viewer:window.motorAccess(arm()),dx:0,dy:0,...extra};
+    gesture={id:id(),source,session,boot,viewer:window.motorAccess(arm()),sensitivity:speed(),dx:0,dy:0,...extra};
     return true;
   }
   function request(viewer,action,fields={}){
@@ -203,34 +280,6 @@
       if(gesture===g)end(error.message||'Control request failed');
     }
   }
-  function target(g,q){
-    const geom=current.arm.geometry,s=speed();
-    let next=g.q.slice();
-    if(g.joint!=null){
-      const i=g.joint;
-      if(g.hit){
-        const {axis,radiansPerPixel}=g.hit;
-        const offset=(g.dx*axis.x+g.dy*axis.y)*radiansPerPixel*s;
-        next[i]=clamp(g.q[i]+offset,q[i]-2*rad*s,q[i]+2*rad*s);
-      }else next[i]=q[i]+g.sign*(i===7?.005:2*rad)*s;
-    }else if(g.action==='close'||g.action==='open'){
-      next[7]=q[7]+(g.action==='open'?1:-1)*.005*s;
-    }else{
-      let delta;
-      if(g.action){
-        const directions={up:[0,0,1],down:[0,0,-1],left:[0,-1,0],right:[0,1,0],forward:[1,0,0],back:[-1,0,0]};
-        delta=directions[g.action].map(x=>x*.009*s);
-      }else{
-        const {x,y}=g.plane;
-        const gain=g.hit?.metresPerPixel??.00055;
-        const wanted=g.tip.map((v,i)=>v+s*gain*(x[i]*g.dx+y[i]*g.dy));
-        delta=sub(wanted,ArmView.gemPose(q,geom).points[7]);
-      }
-      next=translate(q,geom,delta);
-      next[7]=g.q[7];
-    }
-    return next.map((v,i)=>clamp(v,current.arm.joints[i].lower,current.arm.joints[i].upper));
-  }
   function checkParking(){
     if(!parkViewer)return;
     if(session!==parkViewer.session||boot!==parkViewer.boot){parkViewer=null;return;}
@@ -254,7 +303,7 @@
       end('Control interrupted · drag again');return;
     }
     if(mirror().gesture===g.id)g.confirmed=true;
-    const positions=target(g,q);
+    const positions=target(g,q,current.arm);
     if(!positions.every(Number.isFinite)||!send({type:'target',sequence:++seq,enabled:true,
         manual:g.id,cartesian:false,positions,freshness_token:token})){
       end('Connection interrupted');return;
@@ -466,8 +515,10 @@
     $('console-bar').classList.toggle('power-warning',alarm);
     set('manual-state',state|| (a?.demo?'Simulated motors':gesture?.starting?'Reading motors':
       gesture?.requested||s?.phase==='manual'?'Driving':why?'Waiting':m?.running?'Holding':'Ready'));
+    const limit=q&&atLimit(q);
     set('manual-status',(stale||locked||parking())&&details||why||problem||details||
-      (s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag or jog engages the motors':'Release to brake · Esc to stop'));
+      (s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag or jog engages the motors':
+        limit|| (gesture?.limited?'Tracking limit · slow your drag':'Release to brake · Esc to stop')));
     $('arm-hud').classList.toggle('waiting',!q);
     set('pose-source',q?'MEASURED POSE':stale?outage:off?'Torque off':locked?'Check torque':
       m?.running?'Waiting for encoders':m?.parked?'Parked':'Motor controller idle');
@@ -501,6 +552,8 @@
     if(parkViewer&&feed===feeds.head)stop();
     if(gesture&&(feed===feeds.head||feed===feeds[gesture.source]))end('Camera lost');
   },get live(){return live;},get engaged(){return !!gesture;}};
-  setInterval(tick,40);
+  // Sample only the latest pointer location. Never queue pointer events
+  // behind a slow render or send a burst when the browser recovers.
+  setInterval(tick,20);
   setInterval(()=>{render();probe();},100);
 })();

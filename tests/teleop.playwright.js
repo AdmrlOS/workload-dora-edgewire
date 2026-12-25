@@ -253,6 +253,12 @@ async function exercise(page, url) {
       assert.ok(distance(moved.state.actual,before)>.35, selector+' failed to move the demo motors');
       assert.equal(moved.gesture,request.gesture);
       assert.ok(sent.some(f=>f.enabled && f.manual===moved.gesture), selector+' sent no tagged targets');
+      if(request.axis===0 && selector.startsWith('#jog-axes')){
+        const first=sent.find(f=>f.enabled && f.manual===moved.gesture);
+        const degrees=first.positions[0]*180/Math.PI-before[0];
+        const fine=await page.locator('#jog-speed').inputValue()==='0.5';
+        assert.ok(Math.abs(degrees-(fine?1:5))<.1,'Unexpected joint lead '+degrees);
+      }
       if (hit?.kind==='joint') {
         assert.ok(moved.state.actual[pivot]>before[pivot]+.35,'Elbow moved in the wrong direction');
         assert.ok(before.every((a,i)=>i===pivot || Math.abs(a-moved.state.actual[i])<.1),
@@ -300,6 +306,9 @@ async function exercise(page, url) {
     await move('#head-frame',36,15);
     await move('#jog-up');
     await move('#jog-axes > div:first-child button:last-child');
+    await page.locator('#jog-speed').selectOption('0.5');
+    await move('#jog-axes > div:first-child button:last-child');
+    await page.locator('#jog-speed').selectOption('1');
     await page.keyboard.down('r');
     await page.waitForFunction(()=>current.gem.arm.mirror.state.gap_mm>1);
     await page.keyboard.up('r');

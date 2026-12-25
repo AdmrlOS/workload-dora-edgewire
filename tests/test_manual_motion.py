@@ -15,6 +15,41 @@ class ManualMotion(unittest.TestCase):
     def command(self, now, pitch, gap):
         self.worker.manual('gesture', [pitch, *self.start[1:]], gap, now+.25, now)
 
+    def test_normal_wrist_drag_keeps_pace_without_queuing_or_coasting(self):
+        # Reproduce a sweep at 50 Hz against 20 Hz quantised feedback.
+        # Compare it with the previous viewer on the same simulated wrist.
+        def run(lead, period, delay):
+            motors = mirror.DemoMotors()
+            worker = mirror.Mirror(motors, holding=True)
+            worker.begin_manual('roll', .5, axis=6)
+            samples, rates = [0.]*(delay+1), []
+            for i in range(150):
+                now = i*.01
+                if i % 5 == 0:
+                    measured = round(samples[-delay-1]*mirror.TICKS)/mirror.TICKS
+                if i % period == 0:
+                    q = [*self.start[:6], min(i*.4, measured+lead)]
+                    worker.manual('roll', q, 0., now+.25, now)
+                worker.step(.01, now)
+                samples.append(motors.actual[6])
+                if i >= 50:
+                    rates.append(worker.tracker.velocity[6])
+                self.assertEqual(motors.actual[:6], self.start[:6])
+            self.assertLessEqual(max(rates), body.SPEED[6]*mirror.SLOW+.001)
+            brake = worker.tracker._braking(worker.tracker.velocity)[6]
+            worker.hold()
+            for i in range(150, 220):
+                worker.step(.01, i*.01)
+                self.assertLessEqual(worker.tracker.pose[6], brake+.001)
+            self.assertAlmostEqual(worker.tracker.velocity[6], 0., places=2)
+            return statistics.mean(rates), statistics.pstdev(rates)
+
+        for delay in (3, 8):
+            before, _ = run(2., 4, delay)
+            normal, variation = run(5., 2, delay)
+            self.assertGreater(normal, 1.8*before)
+            self.assertLess(variation, .08*normal)
+
     def test_held_jog_is_continuous_between_delayed_encoder_samples(self):
         # A 2 degree and 5 mm jog from a quantised, 80 ms old measurement.
         # Feedback averages 10 Hz. The browser repeats its target at 25 Hz.
