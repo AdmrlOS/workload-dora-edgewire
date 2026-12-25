@@ -356,6 +356,7 @@ const motor=(stamp,sample=stamp)=>({admiral:true,demo:false,can:{present:true},s
  state:{actual:[sample/100,0,0,0,0,0,0],gap_mm:12,sampled_ms:sample,phase:'holding'}}});
 const managed=snapshot('browser-reconnected',6,707,true);
 managed.state.gem={scene_camera:true,wrist_camera:false,active:false,busy:false,arm:motor(1000)};
+const priorDraws=draws.length;
 restored.emit(managed);
 const motorFrame=(sequence,arm)=>({type:'arm',boot_id:'recovery-boot',session_id:'browser-reconnected',
  session_sequence:sequence,healthy:true,active:false,busy:false,arm});
@@ -370,6 +371,9 @@ for(let i=7;i<=25;i++){
  assert.equal(element('pose-source').textContent,'MEASURED POSE');
  assert.equal(element('jog').inert,false);
 }
+assert.equal(draws.length,priorDraws,'Motor packets do not block on WebGL draws');
+while(raf.length)raf.shift()();
+assert.equal(draws.length,priorDraws+1,'Render only the newest measured pose on the next frame');
 assert(Math.abs(draws.at(-1)[0]-29*Math.PI/180)<1e-8);
 const challenged=run('lastChallengeAt');
 now+=40;
@@ -392,6 +396,8 @@ for(let i=28;i<=32;i++){
  restored.emit(motorFrame(i,motor(2940+100*(i-27),2940)));
 }
 assert.equal(element('pose-source').textContent,'Waiting for encoders','Repeated encoder samples expire');
+while(raf.length)raf.shift()();
+assert.equal(draws.length,priorDraws+1,'A delayed WebGL frame cannot restore an expired sample');
 assert.equal(element('arm').style.visibility,'hidden');
 for(let i=33;i<=37;i++)refresh(i);
 timers.at(-1).fn(); // dashboard's 100 ms watchdog

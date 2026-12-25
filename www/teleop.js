@@ -378,6 +378,22 @@
     if(gesture&&blocked(gesture.source))end(blocked(gesture.source));
     render();
   }
+  // Keep the WebGL drawing rate independent of the motor watchdog.
+  // A delayed frame always rechecks the latest measurement before drawing.
+  const projection=()=>session&&!document.hidden&&mirror()?.running&&time()-received<450?validPose():null;
+  let painting=false;
+  function hidePose(){
+    view.q=view.lastScene=null;
+    $('arm').style.visibility='hidden';
+  }
+  function paint(){
+    painting=false;
+    if(!live||!view)return;
+    const q=projection();
+    if(!q){hidePose();return;}
+    view.setState(q,current.arm.geometry,null,{});
+    $('arm').style.visibility='visible';
+  }
   function render(){
     if(!live)return;
     $('manual-claim').hidden=!operatorBusy||owned||!!current?.gem?.active||!simulationLive();
@@ -391,7 +407,7 @@
     const stale=!!outage;
     // Fresh, measured positions are useful even if the control channel
     // pauses. Neither a heartbeat nor a fresh challenge renews the pose.
-    const q=session&&!document.hidden&&m?.running&&time()-received<450?validPose():null;
+    const q=projection();
     $('manual-readme').hidden=locked||parking()||power==='release_all';
     $('jog').inert=locked||!!power||parking()||stale||!m?.manual;
     $('manual-power').hidden=!m?.power_controls;
@@ -428,10 +444,10 @@
     const rtt=$('transport-rtt').textContent;
     set('jog-latency',rtt&&rtt!=='—'?'EdgeWire · '+rtt+' ms':'');
     axes.forEach((out,i)=>{out.value=!q?'—':i===7?(q[i]*1000).toFixed(0)+' mm':(q[i]/rad).toFixed(1)+'°';});
-    if(view){
-      if(q)view.setState(q,current.arm.geometry,null,{});
-      else view.q=view.lastScene=null;
-      $('arm').style.visibility=q?'visible':'hidden';
+    if(view&&!q)hidePose();
+    else if(view&&!painting){
+      painting=true;
+      requestAnimationFrame(paint);
     }
   }
   // Warm only the reliable channel. The probe neither opens serial ports
