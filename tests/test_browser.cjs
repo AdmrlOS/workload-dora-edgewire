@@ -341,6 +341,71 @@ assert(!element('motor-camera').hidden);
 assert(run('!benchView&&!feeds.head.virtual&&feeds.wrist.virtual'),'A scene feed replaces only the bench renderer');
 while(raf.length)raf.shift()();
 assert(run('!feeds.head.paused'));
+// Real managed dashboard logic with a synthetic motor worker. Drop every
+// fragmented snapshot after bootstrap while compact reports keep arriving.
+context.URLSearchParams=URLSearchParams;
+context.document.body=element('body');
+element('arm').style={};
+element('arm').removeAttribute=()=>{};
+context.window.invalidateMotorStart=()=>{};
+context.window.motorAccess=()=>({open:true});
+run('for(const f of Object.values(feeds)){f.useUSB=()=>{};f.sceneLive=()=>true;}');
+vm.runInContext(fs.readFileSync(__dirname+'/../www/teleop.js','utf8'),context);
+const motor=(stamp,sample=stamp)=>({admiral:true,demo:false,can:{present:true},sts:{present:true},feedback_ms:stamp,
+ mirror:{running:true,manual:true,power_controls:true,release_locked:false,
+ state:{actual:[sample/100,0,0,0,0,0,0],gap_mm:12,sampled_ms:sample,phase:'holding'}}});
+const managed=snapshot('browser-reconnected',6,707,true);
+managed.state.gem={scene_camera:true,wrist_camera:false,active:false,busy:false,arm:motor(1000)};
+restored.emit(managed);
+const motorFrame=(sequence,arm)=>({type:'arm',boot_id:'recovery-boot',session_id:'browser-reconnected',
+ session_sequence:sequence,healthy:true,active:false,busy:false,arm});
+const refresh=seq=>{
+ now+=100;
+ restored.emit({type:'feedback',boot_id:'recovery-boot',feedback:{...feedback,tick:701+seq}});
+ restored.emit({...motorFrame(seq),type:'session',operator:{owned:true},freshness_token:'challenge-'+seq});
+};
+for(let i=7;i<=25;i++){
+ refresh(i);
+ restored.emit(motorFrame(i,motor(400+100*i)));
+ assert.equal(element('pose-source').textContent,'MEASURED POSE');
+ assert.equal(element('jog').inert,false);
+}
+assert(Math.abs(draws.at(-1)[0]-29*Math.PI/180)<1e-8);
+const challenged=run('lastChallengeAt');
+now+=40;
+const locked=motor(2940);
+locked.mirror.release_locked=true;
+restored.emit({...motorFrame(27,locked),healthy:false,freshness_token:'ignored',operator:{owned:false}});
+restored.emit({...motorFrame(26),type:'session',operator:{owned:false},freshness_token:'late'});
+assert(run('!current.healthy'),'A late checkpoint cannot overwrite a newer device fault');
+assert(run("owned&&token==='challenge-25'"));
+assert.equal(run('lastChallengeAt'),challenged,'Motor telemetry never renews the command window');
+restored.emit({...motorFrame(28,motor(2950)),boot_id:'old-boot'});
+restored.emit({...motorFrame(28,motor(2950)),session_id:'old-session'});
+restored.emit(motorFrame(26,motor(2950)));
+restored.emit(motorFrame(28,motor(2930)));
+restored.emit(managed);
+assert(run('current.gem.arm.feedback_ms===2940&&current.gem.arm.mirror.release_locked'));
+assert(element('jog').inert,'Late telemetry cannot clear a torque interlock');
+for(let i=28;i<=32;i++){
+ refresh(i);
+ restored.emit(motorFrame(i,motor(2940+100*(i-27),2940)));
+}
+assert.equal(element('pose-source').textContent,'Waiting for encoders','Repeated encoder samples expire');
+assert.equal(element('arm').style.visibility,'hidden');
+for(let i=33;i<=37;i++)refresh(i);
+timers.at(-1).fn(); // dashboard's 100 ms watchdog
+assert.equal(element('pose-source').textContent,'Waiting for arm feedback');
+assert(element('jog').inert,'A live session cannot substitute for motor reports');
+for(let i=38;i<=42;i++){
+ now+=100;
+ restored.emit(motorFrame(i,motor(i*100)));
+}
+assert.equal(element('pose-source').textContent,'MEASURED POSE');
+assert(element('jog').inert,'Fresh motor data cannot substitute for a live control channel');
+refresh(43);
+restored.emit(motorFrame(43,motor(4300)));
+assert.equal(element('jog').inert,false);
 restored.close();
 assert(run('feeds.head.paused'),'Viewer disconnect cancels scene streaming');
 assert(run('retryTimer!==null'));

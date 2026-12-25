@@ -14,10 +14,73 @@ from .session import ControlSession
 
 MAX_DATAGRAM = 1000
 MAX_SNAPSHOT = 16384
+MOTOR_SNAPSHOT_PERIOD = .5
 
 
 def encode(value):
     return json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
+
+
+def _select(source, *keys):
+    return {k: source[k] for k in keys if k in source}
+
+
+def _arm_packet(value, client):
+    """A single motor report, independent of fragmented simulator telemetry.
+
+    Preserve both clocks verbatim. A new dashboard stamp is not a new
+    encoder reading. Only the session checkpoint carries a challenge.
+    """
+    state = value['state']
+    gem = state['gem']
+    source = gem['arm']
+    arm = _select(source, 'feedback_ms', 'demo', 'admiral')
+    for bus in ('can', 'sts'):
+        arm[bus] = {k: source.get(bus, {}).get(k, False) for k in ('present', 'connected')}
+    arm['mirror'] = None
+    mirror = source.get('mirror')
+    if mirror:
+        brief = arm['mirror'] = {k: mirror.get(k) for k in (
+            'running', 'gesture', 'manual', 'power_controls', 'power_action',
+            'parked', 'release_locked', 'release_all', 'note')}
+        sample = mirror.get('state')
+        brief['state'] = {k: sample.get(k) for k in (
+            'actual', 'gap_mm', 'sampled_ms', 'phase', 'gesture',
+            'clearance_mm', 'blocked', 'note')} if sample else None
+    packet = dict(type='arm', _client=client, boot_id=state['boot_id'],
+                  session_id=value['session_id'], session_sequence=value['session_sequence'],
+                  healthy=state['healthy'], active=gem.get('active', False),
+                  busy=gem.get('busy', False), scene_camera=gem.get('scene_camera') is True,
+                  wrist_camera=gem.get('wrist_camera') is True, arm=arm)
+    data = encode(packet)
+    if len(data) > MAX_DATAGRAM and mirror:
+        # Keep notices truthy for preview interlocks. Never shorten a
+        # release error list into what looks like a successful readback.
+        for report in (brief, brief['state']):
+            if report and report['note']:
+                report['note'] = 'Check motor diagnostics.'
+        data = encode(packet)
+        if len(data) > MAX_DATAGRAM and brief['release_all'] is not None:
+            brief.update(release_all=None, release_locked=True)
+            data = encode(packet)
+    return data, arm
+
+
+def _motor_view(value):
+    """Bootstrap the motor UI without the simulator scene or unused plots.
+    Only requested by viewers that support this subset of the full state."""
+    state = value['state']
+    arm = _select(state['arm'], 'model', 'geometry', 'simulated')
+    arm['joints'] = [_select(j, 'name', 'lower', 'upper') for j in state['arm']['joints']]
+    gem = _select(state['gem'], 'active', 'busy', 'arm', 'available', 'models', 'scene_camera',
+                  'wrist_camera', 'stage', 'kind', 'run_id', 'successes', 'trials')
+    topics = _select(state['topics'], 'joint_states', 'arm/feedback')
+    feedback = state['observations'].get('arm/feedback')
+    observations = {}
+    if feedback:
+        observations['arm/feedback'] = _select(feedback, 'positions', 'tick', 'stop_latched',
+                                               'workspace_limited', 'replayed')
+    return dict(value, state=dict(state, arm=arm, gem=gem, topics=topics, observations=observations))
 
 
 class DatagramService(asyncio.DatagramProtocol):
@@ -67,6 +130,11 @@ class DatagramService(asyncio.DatagramProtocol):
             if client != peer['client'] or number <= peer['number']: return
             peer['number'], peer['seen'] = number, self.clock()
             if value.get('type') == 'hello':
+                # A new peer must receive its own geometry before throttling.
+                # The acknowledgement affects only its replaceable snapshots.
+                peer['motor_ui'] = value.get('motor_ui') is True
+                peer['arm_feedback'] = (value.get('arm_feedback') is True and
+                                        value.get('session_id') == peer['session'].id)
                 self.send(peer['session'].state(), address)
                 return
             if value.get('session_id') != peer['session'].id: return
@@ -81,6 +149,7 @@ class DatagramService(asyncio.DatagramProtocol):
 
     def send(self, value, address):
         peer = self.peers[address]
+        compact_arm = None
         if value['type'] == 'state':
             # Control freshness must survive a lost telemetry fragment. Send it
             # independently as one small datagram, with the same challenge.
@@ -93,7 +162,23 @@ class DatagramService(asyncio.DatagramProtocol):
                 if recording.get('error'):
                     checkpoint['recording']['error'] = recording['error'][:100]
             self.transport.sendto(encode(checkpoint), address)
+            arm = value['state'].get('gem', {}).get('arm')
+            if arm and arm.get('admiral') is True:
+                data, compact_arm = _arm_packet(value, peer['client'])
+                if len(data) <= MAX_DATAGRAM:
+                    self.transport.sendto(data, address)
+                    if peer.get('arm_feedback') and self.clock() < peer.get('next_snapshot', 0):
+                        return
+                peer['next_snapshot'] = self.clock() + MOTOR_SNAPSHOT_PERIOD
+                if peer.get('motor_ui'):
+                    value = _motor_view(value)
         data = encode(dict(value, _client=peer['client']))
+        if len(data) > MAX_SNAPSHOT and compact_arm and peer.get('motor_ui'):
+            # An exceptional diagnostic must not prevent a newly connected
+            # viewer receiving geometry and the torque interlock. _motor_view
+            # made a private copy of the gem dictionary for this peer.
+            value['state']['gem']['arm'] = compact_arm
+            data = encode(dict(value, _client=peer['client']))
         if len(data) <= MAX_DATAGRAM:
             self.transport.sendto(data, address)
         elif value['type'] == 'state' and len(data) <= MAX_SNAPSHOT:

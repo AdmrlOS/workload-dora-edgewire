@@ -12,6 +12,8 @@ Use the [GEM follower](https://joeclinton.me/gem/) and [PincOpen gripper](https:
 
 Manual targets expire within 250 ms without new commands. Losing focus, ownership, a required camera or fresh feedback ends the gesture. Reloading never resumes it. The managed controller rejects simulator targets, mirroring, task execution and replay. Older clients must update before driving. Policy files stay on the persistent volume. The managed workload skips the simulator's Qwen, Whisper and Kokoro services to leave RAM for control and vision.
 
+**Motor controller idle** is expected before the first gesture. The Orin sends motor status and encoder readings in one datagram, separately from the larger dashboard snapshot. If **Waiting for encoders** appears, the last measured pose has expired. Check the arm locally before resuming. A fresh position can still be displayed while the control session reconnects. Always check the control status before moving.
+
 ## Run an order offline
 
 Run `make simulate` on [your workstation](#run-directly-on-a-mac-or-linux-workstation). **Fulfilment** starts with two cubes each of red, blue, yellow and green. **Tray view** shows slots 1–4 from left to right.

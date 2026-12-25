@@ -10,7 +10,7 @@ function visualScene(){
   return blockScene?{blocks:blockScene}:current.arm.scene;
 }
 let cartTarget=null,toolPitch=3.0,steeringLimited=false;
-let lastSessionSequence=-1;
+let lastSessionSequence=-1,lastArmSequence=-1,lastChallengeAt=-Infinity;
 const driveKeys=new Set();let lastDriveAt=0;
 let movementSensitivity=1.5;
 let admiralSignIn=null;
@@ -305,6 +305,26 @@ function receiveEcho(frame,now){
   $('echo').textContent=format(ms,1)+' ms browser ↔ device echo';
   $('echo-p95').textContent='Echo p95 '+format(values[Math.ceil(values.length*.95)-1],1)+' ms · no Dora scheduling';
 }
+// Motor updates are independent of the fragmented configuration snapshot.
+// They can update measurements, never establish ownership or renew a challenge.
+function receiveArm(frame){
+  const a=frame.arm,g=current?.gem;
+  if(!datagramConfig||!configured||!window.teleop?.live||!g?.arm?.admiral||
+      !session||frame.session_id!==session||frame.boot_id!==boot||
+      !Number.isSafeInteger(frame.session_sequence)||frame.session_sequence<=lastArmSequence||
+      frame.session_sequence<lastSessionSequence||a?.admiral!==true||a.demo!==false||
+      !a.can||!a.sts||!Number.isSafeInteger(a.feedback_ms)||a.feedback_ms<g.arm.feedback_ms)return;
+  lastArmSequence=frame.session_sequence;
+  if(frame.healthy===false)current.healthy=false;
+  g.arm=a;
+  g.active=frame.active!==false;
+  g.busy=frame.busy!==false;
+  for(const key of ['scene_camera','wrist_camera']){
+    if(typeof frame[key]==='boolean')g[key]=frame[key];
+  }
+  selectBench(current);
+  window.teleop.observe(current);
+}
 function receive(event){
     const frame=JSON.parse(event.data),receivedAt=performance.now();
     if(recordingControls.response(frame))return;
@@ -316,11 +336,12 @@ function receive(event){
       if(frame.type==='released')return;
     }
     if(['claimed','released'].includes(frame.type)&&Number.isSafeInteger(frame.session_sequence)){
-      if(frame.session_sequence<lastSessionSequence)return;
+      if(frame.session_sequence<Math.max(lastSessionSequence,lastArmSequence))return;
       lastSessionSequence=frame.session_sequence;
     }
     if(frame.type==='pong'){receiveEcho(frame,receivedAt);return;}
     if(frame.type==='feedback'){if(frame.boot_id===boot)receiveFeedback(frame.feedback,receivedAt);return;}
+    if(frame.type==='arm'){receiveArm(frame);return;}
     if(frame.type==='session'){
       if(configured&&frame.boot_id===boot&&applySession(frame)){
         current.healthy=frame.healthy;
@@ -348,7 +369,7 @@ function receive(event){
     }
     if(frame.type!=='state')return;
     const state=frame.state,now=performance.now();
-    if(boot!==state.boot_id){lastSessionSequence=-1;cartTarget=null;if(view)view.target=null;stopGesture();owned=false;pending.clear();samples=[];configured=false;jointInputs=[];lastTick=-1;latestFeedback=null;boot=state.boot_id;}
+    if(boot!==state.boot_id){lastSessionSequence=lastArmSequence=-1;lastChallengeAt=-Infinity;cartTarget=null;if(view)view.target=null;stopGesture();owned=false;pending.clear();samples=[];configured=false;jointInputs=[];lastTick=-1;latestFeedback=null;boot=state.boot_id;}
     // Fast datagrams omit the cubes. Keep them from the last complete state.
     blockScene=state.observations['arm/feedback']?.blocks||null;
     if(latestFeedback&&latestFeedback.tick>state.observations['arm/feedback']?.tick)state.observations['arm/feedback']=latestFeedback;
@@ -362,13 +383,22 @@ function receive(event){
       current.healthy=previous.healthy;
       current.recording=previous.recording;
     }
-    window.teleop?.observe(state);
+    if(state.gem?.arm?.admiral){
+      // A full snapshot can take longer to arrive than several motor packets.
+      // It must not roll back a stop, a torque lock or measured joint positions.
+      if(previous?.boot_id===boot&&previous.gem?.arm?.admiral&&
+         (frame.session_sequence<lastArmSequence||state.gem.arm.feedback_ms<previous.gem.arm.feedback_ms)){
+        for(const key of ['arm','active','busy','scene_camera','wrist_camera'])state.gem[key]=previous.gem[key];
+      }else if(Number.isSafeInteger(frame.session_sequence))lastArmSequence=frame.session_sequence;
+    }
+    window.teleop?.configure(state);
     selectBench(state);
     if(!configured){
       if(window.teleop?.live)configured=true;
       else configure(state);
     }
     receiveFeedback(state.observations['arm/feedback'],now);
+    window.teleop?.observe(state);
     $('boot').textContent='Boot '+state.boot_id.slice(0,8);
     $('revision').textContent='Image '+state.image_revision;
     $('topics').replaceChildren(...Object.entries(state.topics).map(([name,t])=>{
@@ -384,9 +414,10 @@ function applySession(frame){
     resetControl();lastSessionSequence=-1;
   }
   if(Number.isSafeInteger(frame.session_sequence)){
-    if(frame.session_sequence<lastSessionSequence)return false;
+    if(frame.session_sequence<Math.max(lastSessionSequence,lastArmSequence))return false;
     lastSessionSequence=frame.session_sequence;
   }
+  if(token!==frame.freshness_token)lastChallengeAt=performance.now();
   token=frame.freshness_token;session=frame.session_id;
   operatorBusy=!!frame.operator.busy;
   setOwnership(frame.operator.owned);
@@ -415,6 +446,8 @@ function resetControl(){
   window.teleop?.end();
   owned=false;
   stopGesture();
+  lastArmSequence=-1;lastChallengeAt=-Infinity;
+  window.teleop?.disconnect();
   session=null;token=null;claimInFlight=false;operatorBusy=false;lastClaimAt=-Infinity;pending.clear();
   cartTarget=null;if(view)view.target=null;
 }

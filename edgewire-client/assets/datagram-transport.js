@@ -34,9 +34,13 @@ class DatagramTransport {
     this.writer=this.transport.datagrams.writable.getWriter();
     this.reader=this.transport.datagrams.readable.getReader();
     this.readyState=1;
-    this.send(JSON.stringify({type:'hello'}));
-    this.hello=setInterval(()=>this.send(JSON.stringify({type:'hello'})),500);
+    this.sendHello();
+    this.hello=setInterval(()=>this.sendHello(),500);
     this.read().catch(()=>this.close());
+  }
+  sendHello(){
+    // Keep requesting full snapshots until this session has supplied geometry.
+    this.send(JSON.stringify({type:'hello',motor_ui:true,arm_feedback:!!this.armReady}));
   }
   send(raw){
     if(this.readyState!==1)return;
@@ -78,6 +82,7 @@ class DatagramTransport {
         this.lastState=frame.state.sequence;
       }
       if(frame.type==='state'||frame.type==='session')this.acceptSession(frame.session_id);
+      if(frame.type==='state')this.armReady=frame.state.gem?.arm?.admiral===true;
       this.onmessage({data:JSON.stringify(frame)});
     }
     this.close();
@@ -90,6 +95,7 @@ class DatagramTransport {
       this.pending.clear();
       this.fragments.clear();
     }
+    this.armReady=false;
     this.session=id;
   }
   reassemble(frame){

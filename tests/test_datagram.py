@@ -72,6 +72,118 @@ class DatagramTests(unittest.IsolatedAsyncioTestCase):
         self.target(sequence=2)
         self.assertEqual(self.sent[-1][0]['type'],'error')
         self.assertIn('stale',self.sent[-1][0]['message'])
+
+    def motor_setup(self):
+        self.sent.clear()
+        self.now += .01
+        gesture = 'f'*32
+        sample = dict(actual=[119.41,-80.33,-78.57,103.11,-45.29,-47.0,19.55], gap_mm=25.6,
+                      sampled_ms=12345678890, phase='manual', gesture=gesture, clearance_mm=18,
+                      blocked=False, note='', target=[42.]*7, command=[10.]*7,
+                      health={i: dict(load=12.2,volts=8.3,temperature=26) for i in range(1,8)})
+        mirror = dict(running=True, gesture=gesture, manual=True, power_controls=True,
+                      power_action=None, parked=False, release_locked=False, release_all=None,
+                      state=sample, note='')
+        self.store.gem = dict(active=False, busy=True, scene_camera=True, wrist_camera=False,
+                              arm=dict(feedback_ms=12345678901, admiral=True, demo=False, mirror=mirror,
+                                       can=dict(present=True,connected=False,units=[]),
+                                       sts=dict(present=True,connected=False,units=[])))
+        self.store.update('arm/feedback', dict(positions=[.3]*8, tick=36, replayed=False, stop_latched=False,
+                                               workspace_limited=False, blocks={'scene':'large'*300}))
+        return mirror
+
+    def reassembled(self):
+        fragments = [v for v,_ in self.sent if v['type']=='fragment']
+        self.assertEqual(len(fragments),fragments[0]['total'])
+        return json.loads(b''.join(base64.b64decode(v['data']) for v in fragments))['state']
+
+    def test_motor_pose_survives_lost_fragments_without_refreshing_the_encoder_or_challenge(self):
+        mirror = self.motor_setup()
+        self.send('hello', motor_ui=True)
+        self.assertTrue(all(len(encode(v)) <= MAX_DATAGRAM for v,_ in self.sent))
+        checkpoint, packet, first = [v for v,_ in self.sent[:3]]
+        self.assertEqual([checkpoint['type'],packet['type'],first['type']], ['session','arm','fragment'])
+        self.assertLessEqual(first['total'],7)
+        for key in ('boot_id','session_id','session_sequence','healthy','_client'):
+            self.assertEqual(packet[key],checkpoint[key])
+        self.assertNotIn('freshness_token',packet)
+        self.assertTrue(packet['scene_camera'] and packet['busy'])
+        self.assertFalse(packet['wrist_camera'] or packet['active'])
+        arm = packet['arm']
+        self.assertEqual(arm['feedback_ms'],12345678901)
+        self.assertEqual(arm['can'],dict(present=True,connected=False))
+        self.assertEqual(arm['mirror']['gesture'],mirror['gesture'])
+        report = arm['mirror']['state']
+        for key in ('actual','gap_mm','phase','gesture','clearance_mm','blocked','sampled_ms'):
+            self.assertEqual(report[key],mirror['state'][key])
+        self.assertNotIn('health',report)
+        compact = self.reassembled()
+        self.assertIn('health',compact['gem']['arm']['mirror']['state'])
+        self.assertIn('joint_states',compact['topics'])
+        self.assertTrue(compact['arm']['simulated'])
+        self.assertEqual(len(compact['arm']['joints']),8)
+        self.assertIn('geometry',compact['arm'])
+        self.assertNotIn('blocks',compact['observations']['arm/feedback'])
+        self.assertIn('blocks',self.store.snapshot()['observations']['arm/feedback'])
+        self.sent.clear()
+        self.store.gem['arm']['feedback_ms'] += 100
+        self.now += .1
+        self.send('hello', motor_ui=True, arm_feedback=True)
+        self.assertEqual([v['type'] for v,_ in self.sent],['session','arm'])
+        updated = self.sent[1][0]['arm']
+        self.assertGreater(updated['feedback_ms'],arm['feedback_ms'])
+        self.assertEqual(updated['mirror']['state']['sampled_ms'],report['sampled_ms'])
+        self.assertNotEqual(self.sent[0][0]['freshness_token'],checkpoint['freshness_token'])
+
+    def test_only_acknowledged_motor_viewers_reduce_snapshot_rate(self):
+        self.motor_setup()
+        for _ in range(2):
+            self.send('hello', motor_ui=True)
+            self.assertTrue(any(v['type']=='fragment' for v,_ in self.sent))
+            self.sent.clear()
+            self.now += .1
+        self.send('hello', motor_ui=True, arm_feedback=True)
+        self.assertEqual([v['type'] for v,_ in self.sent],['session','arm'])
+        self.now += .41
+        self.sent.clear()
+        self.service.send(self.session.state(),self.address)
+        self.assertEqual(self.sent[2][0]['type'],'fragment')
+        # Old clients still get complete snapshots at the original rate.
+        self.sent.clear()
+        self.send('hello')
+        self.assertIn('blocks',self.reassembled()['observations']['arm/feedback'])
+        self.sent.clear()
+        self.store.gem['arm'].update(admiral=False,demo=True)
+        self.send('hello', motor_ui=True, arm_feedback=True)
+        self.assertFalse(any(v['type']=='arm' for v,_ in self.sent))
+        self.assertIn('blocks',self.reassembled()['observations']['arm/feedback'])
+
+    def test_release_status_cannot_become_success_by_shortening_an_error(self):
+        mirror = self.motor_setup()
+        result = dict(ok=False,sts_off=list(range(1,8)),can_idle=True,errors=['Unknown '*200])
+        mirror.update(release_locked=True,release_all=result,note='Too long '*128)
+        self.send('hello', motor_ui=True)
+        packet = self.sent[1][0]
+        self.assertEqual(packet['type'],'arm')
+        self.assertLessEqual(len(encode(packet)),MAX_DATAGRAM)
+        self.assertTrue(packet['arm']['mirror']['release_locked'])
+        self.assertIsNone(packet['arm']['mirror']['release_all'])
+        self.assertEqual(self.reassembled()['gem']['arm']['mirror']['release_all'],result)
+        self.sent.clear()
+        mirror['note'] = 'Large diagnostic '*1500
+        self.send('hello', motor_ui=True)
+        reduced = self.reassembled()
+        self.assertTrue(reduced['gem']['arm']['mirror']['release_locked'])
+        self.assertIsNone(reduced['gem']['arm']['mirror']['release_all'])
+        self.assertIn('geometry',reduced['arm'])
+        self.assertEqual(self.store.gem['arm']['mirror']['release_all'],result)
+        self.sent.clear()
+        mirror.update(running=False, state=None, gesture=None, note='', release_all=dict(result,ok=True,errors=[]))
+        self.send('hello', motor_ui=True)
+        packet = self.sent[1][0]
+        self.assertIsNone(packet['arm']['mirror']['state'])
+        self.assertEqual(packet['arm']['mirror']['release_all'],mirror['release_all'])
+
     def test_echo_needs_no_dora_tick_and_malformed_packets_do_not_claim(self):
         self.send('ping',nonce=42);self.assertEqual(self.sent[-1][0]['nonce'],42)
         for data in (b'x'*1001,b'[]',b'null',b'\xff',b'{'):

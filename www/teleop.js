@@ -51,6 +51,12 @@
   let live=false,gesture=null,scope=null,warming=false,probeAt=-Infinity,probeSession=null;
   let stamp=-1,received=-Infinity,sample=-1,sampledAt=-Infinity,pose=null,problem='',lastStop=-Infinity;
   const validPose=()=>pose&&time()-sampledAt<400?pose:null;
+  const armFresh=()=>session&&token&&time()-lastChallengeAt<450&&time()-received<450;
+  function disconnect(){
+    stamp=sample=-1;pose=null;received=sampledAt=-Infinity;
+    powerGeneration++;parkViewer=null;
+    window.invalidateMotorStart();
+  }
   const speed=()=>$('jog-speed').value==='0.5' ? .5 : 1;
   const names=['Pitch','Roll','Arm twist','Elbow','Forearm','Wrist','Wrist roll','Grip'];
   const keymap={KeyA:'left',KeyD:'right',KeyW:'forward',KeyS:'back',KeyQ:'down',KeyE:'up',KeyF:'close',KeyR:'open'};
@@ -64,7 +70,7 @@
   function powerBlock(action){
     const m=mirror(),a=arm();
     if(!live||!m?.power_controls||!simulationLive()||!token||!session||!owned||
-       !window.motorAccess(a)?.open||document.hidden||time()-received>450)
+       !window.motorAccess(a)?.open||document.hidden||!armFresh())
       return 'Wait for a live control session';
     if(gesture||m.gesture||warming||powerAction()||time()-lastStop<250||current.gem.active||current.gem.busy||
        held||demo||m.running&&m.state?.phase!=='holding')return 'Stop motion first';
@@ -116,7 +122,7 @@
   function blocked(source){
     const a=arm();
     if(!live||!a?.mirror?.manual||!simulationLive()||!token||!session||
-        !window.motorAccess(a)?.open||time()-received>450)return 'Waiting for live feedback';
+        !window.motorAccess(a)?.open||!armFresh())return 'Waiting for live feedback';
     if(powerAction())return 'Waiting for the device';
     if(a.mirror.release_locked)return 'Select Return to controls before moving';
     if(current.gem.active||current.gem.busy||demo||held||latestFeedback?.stop_latched)return 'Finish the current task first';
@@ -220,7 +226,7 @@
   function checkParking(){
     if(!parkViewer)return;
     if(session!==parkViewer.session||boot!==parkViewer.boot){parkViewer=null;return;}
-    if(!owned||!simulationLive()||time()-received>450||document.hidden||
+    if(!owned||!simulationLive()||!armFresh()||document.hidden||
         !arm()?.demo&&!feeds.head.sceneLive())stop();
     else if(!parking())parkViewer=null;
   }
@@ -326,12 +332,11 @@
   };
   // Choose the console from device identity, never a camera URL or the
   // state of a simulator task. USB and motor availability may come later.
-  function observe(state){
+  function configure(state){
     const a=state.gem?.arm;
     const on=a?.admiral===true||!!(a?.demo&&demoView);
     if(scope!==boot||live!==on){
-      scope=boot;stamp=sample=-1;pose=null;problem='';probeAt=received=sampledAt=-Infinity;
-      powerGeneration++;window.invalidateMotorStart();
+      disconnect();scope=boot;problem='';probeAt=-Infinity;
       stopGesture();
       live=on;
       $('console-bar').hidden=!live;
@@ -355,16 +360,19 @@
       }
       window.useLiveObservation?.(live);
     }
+  }
+  function observe(state){
     if(!live)return;
-    if(!a.mirror){pose=null;render();return;}
-    if(a.feedback_ms>stamp){
+    const a=state.gem.arm;
+    if(!a.mirror){pose=null;end('Missing arm profile');render();return;}
+    if(Number.isSafeInteger(a.feedback_ms)&&a.feedback_ms>stamp){
       if(time()-received>450)end('Feedback interrupted');
       stamp=a.feedback_ms;received=time();
       const m=a.mirror.state;
       if(!a.mirror.running){pose=null;}
       else if(Number.isSafeInteger(m?.sampled_ms)&&m.sampled_ms>sample&&
           a.feedback_ms>=m.sampled_ms&&a.feedback_ms-m.sampled_ms<250){
-        sample=m.sampled_ms;sampledAt=time();pose=measured(m);
+        sample=m.sampled_ms;sampledAt=time()-(stamp-sample);pose=measured(m);
       }
     }
     if(gesture&&blocked(gesture.source))end(blocked(gesture.source));
@@ -377,8 +385,13 @@
     const why=blocked(gesture?.source);
     const power=powerAction(),locked=!!m?.release_locked,off=locked&&released(m.release_all);
     const alarm=locked&&!off&&power!=='release_all';
-    const stale=!simulationLive()||time()-received>450;
-    const q=stale?null:validPose();
+    const outage=!session||!token?'Reconnecting to EdgeWire':document.hidden?'Viewer paused':
+      !m?.manual?'Arm profile unavailable':!simulationLive()?'Dora feedback paused':
+      time()-lastChallengeAt>=450?'Waiting for control session':time()-received>=450?'Waiting for arm feedback':'';
+    const stale=!!outage;
+    // Fresh, measured positions are useful even if the control channel
+    // pauses. Neither a heartbeat nor a fresh challenge renews the pose.
+    const q=session&&!document.hidden&&m?.running&&time()-received<450?validPose():null;
     $('manual-readme').hidden=locked||parking()||power==='release_all';
     $('jog').inert=locked||!!power||parking()||stale||!m?.manual;
     $('manual-power').hidden=!m?.power_controls;
@@ -392,9 +405,9 @@
         action==='release_all'?'Remove torque after supporting the arm':'Next drag engages motors. This button sends no motor command.');
     }
     $('manual-policies').disabled=!!gesture||!!power||parking();
-    const state=stale?'Feedback lost':power==='release_all'?'Releasing torque':parking()?'Parking':
+    const state=stale?outage:power==='release_all'?'Releasing torque':parking()?'Parking':
       alarm?'Check torque':off?'Torque off':m?.parked?'Parked':'';
-    const details=stale?'Check the arm locally · torque unknown':power==='release_all'?'Keep supporting the arm while the device checks every motor':
+    const details=stale?'Motion paused · torque unknown':power==='release_all'?'Keep supporting the arm while the device checks every motor':
       parking()?'Keep the path clear · Stop & hold interrupts parking':
       alarm?'Keep supporting the arm. '+(m.release_all?.errors?.join(' ')||'Release incomplete. Check the motors.'):
       off?'Shoulder idle · 7 servos off · Keep the arm supported':
@@ -405,9 +418,12 @@
     set('manual-status',(stale||locked||parking())&&details||why||problem||details||
       (s?.blocked?'Clearance limit':!m?.running?m?.note||'First drag or jog engages the motors':'Release to brake · Esc to stop'));
     $('arm-hud').classList.toggle('waiting',!q);
-    set('pose-source',q?'MEASURED POSE':stale?'Feedback lost':off?'Torque off':locked?'Check torque':
-      m?.running?'Waiting for encoders':m?.parked?'Parked':'Waiting for encoders');
-    set('pose-hint',q?'':stale||locked||m?.running||m?.parked?'No live pose available':'The first camera drag or jog engages the motors and starts the live view.');
+    set('pose-source',q?'MEASURED POSE':stale?outage:off?'Torque off':locked?'Check torque':
+      m?.running?'Waiting for encoders':m?.parked?'Parked':'Motor controller idle');
+    set('pose-hint',q?'':!m?.manual?'Check the recorded joint profile on the device.':
+      stale?'Waiting for fresh measurements. Any interrupted movement needs a new gesture.':
+      locked||m?.parked?'No live pose available':m?.running?'Movement is paused until fresh readings arrive.':
+      'The first camera drag or jog engages the motors and starts the live view.');
     set('clearance',q&&Number.isFinite(s?.clearance_mm)?s.clearance_mm+' mm model clearance':'');
     const rtt=$('transport-rtt').textContent;
     set('jog-latency',rtt&&rtt!=='—'?'EdgeWire · '+rtt+' ms':'');
@@ -430,7 +446,7 @@
     catch(e){if(viewer===window.motorAccess(arm())){problem=e.message;probeAt=time()-40000;}}
     finally{warming=false;}
   }
-  window.teleop={observe,end,cameraLost:feed=>{
+  window.teleop={configure,observe,disconnect,end,cameraLost:feed=>{
     if(parkViewer&&feed===feeds.head)stop();
     if(gesture&&(feed===feeds.head||feed===feeds[gesture.source]))end('Camera lost');
   },get live(){return live;},get engaged(){return !!gesture;}};
